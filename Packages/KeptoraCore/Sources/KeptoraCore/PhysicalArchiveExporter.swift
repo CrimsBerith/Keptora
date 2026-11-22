@@ -51,6 +51,11 @@ public enum PhysicalArchiveExporter: Sendable {
         var processed = 0
         var totalBytes: Int64 = 0
         let total = assets.count
+
+        func pathExistsIncludingDanglingSymlink(_ url: URL) -> Bool {
+            fileManager.fileExists(atPath: url.path) ||
+                (try? fileManager.destinationOfSymbolicLink(atPath: url.path)) != nil
+        }
         
         let yearFormatter = DateFormatter()
         yearFormatter.dateFormat = "yyyy"
@@ -82,20 +87,16 @@ public enum PhysicalArchiveExporter: Sendable {
             try fileManager.createDirectory(at: targetSubdir, withIntermediateDirectories: true)
             var targetFile = targetSubdir.appendingPathComponent(sourceURL.lastPathComponent)
             
-            if fileManager.fileExists(atPath: targetFile.path) {
+            if pathExistsIncludingDanglingSymlink(targetFile) && config.skipDuplicates {
                 var isExactDuplicate = false
                 if let srcAttr = try? fileManager.attributesOfItem(atPath: sourceURL.path),
                    let dstAttr = try? fileManager.attributesOfItem(atPath: targetFile.path) {
                     let srcSize = srcAttr[.size] as? Int64 ?? (srcAttr[.size] as? NSNumber)?.int64Value ?? -1
                     let dstSize = dstAttr[.size] as? Int64 ?? (dstAttr[.size] as? NSNumber)?.int64Value ?? -2
                     if srcSize == dstSize {
-                        let srcMod = srcAttr[.modificationDate] as? Date
-                        let dstMod = dstAttr[.modificationDate] as? Date
-                        if let srcMod, let dstMod, abs(srcMod.timeIntervalSince(dstMod)) < 1.0 {
-                            isExactDuplicate = true
-                        } else if let srcHash = try? await StreamingSHA256.file(at: sourceURL, progress: { _ in }),
-                                  let dstHash = try? await StreamingSHA256.file(at: targetFile, progress: { _ in }),
-                                  srcHash.digest == dstHash.digest {
+                        if let srcHash = try? await StreamingSHA256.file(at: sourceURL, progress: { _ in }),
+                           let dstHash = try? await StreamingSHA256.file(at: targetFile, progress: { _ in }),
+                           srcHash.digest == dstHash.digest {
                             isExactDuplicate = true
                         }
                     }
@@ -118,7 +119,7 @@ public enum PhysicalArchiveExporter: Sendable {
                     let baseName = sourceURL.deletingPathExtension().lastPathComponent
                     let ext = sourceURL.pathExtension
                     var counter = 1
-                    while fileManager.fileExists(atPath: targetFile.path) {
+                    while pathExistsIncludingDanglingSymlink(targetFile) {
                         let newName = ext.isEmpty ? "\(baseName)_\(counter)" : "\(baseName)_\(counter).\(ext)"
                         targetFile = targetSubdir.appendingPathComponent(newName)
                         counter += 1

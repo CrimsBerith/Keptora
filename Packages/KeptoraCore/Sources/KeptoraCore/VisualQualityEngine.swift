@@ -86,8 +86,12 @@ public enum VisualQualityEngine: Sendable {
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         let assessment = QualityAssessment.evaluate(luma: pixels, width: width, height: height,
             originalWidth: asset.pixelWidth, originalHeight: asset.pixelHeight)
-        return VisualQualityReport(assetID: asset.id, sharpnessScore: Float(assessment.detailScore),
+        let isScreenshot = asset.context?.isScreenshot == true
+        let adjustedSharpness = isScreenshot ? Float(max(0, assessment.detailScore - 30)) : Float(assessment.detailScore)
+        let rawComposite = Float(assessment.score ?? 0)
+        let adjustedComposite = isScreenshot ? max(0, rawComposite - 25) : rawComposite
+        return VisualQualityReport(assetID: asset.id, sharpnessScore: adjustedSharpness,
             exposureScore: Float(assessment.exposureScore), faceScore: 0, formatBonus: 0,
-            compositeScore: Float(assessment.score ?? 0), badges: [], assessment: assessment)
+            compositeScore: adjustedComposite, badges: [], assessment: assessment)
     }
 }

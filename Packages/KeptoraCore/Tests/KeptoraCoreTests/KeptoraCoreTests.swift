@@ -434,7 +434,8 @@ final class KeptoraCoreTests: XCTestCase {
             byteCount: 3_000_000,
             pixelWidth: 4032,
             pixelHeight: 3024,
-            creationDate: baseTime
+            creationDate: baseTime,
+            context: MediaContext(captureDate: baseTime, captureTimeIsReliable: true)
         )
         let photo2 = UniversalMediaAsset(
             id: "burst-2",
@@ -446,7 +447,8 @@ final class KeptoraCoreTests: XCTestCase {
             pixelWidth: 4032,
             pixelHeight: 3024,
             creationDate: baseTime.addingTimeInterval(0.8),
-            isFavorite: true // Favorite bonus makes it keeper
+            isFavorite: true, // Favorite bonus makes it keeper
+            context: MediaContext(captureDate: baseTime.addingTimeInterval(0.8), captureTimeIsReliable: true)
         )
         let photo3 = UniversalMediaAsset(
             id: "burst-3",
@@ -457,7 +459,8 @@ final class KeptoraCoreTests: XCTestCase {
             byteCount: 3_000_000,
             pixelWidth: 4032,
             pixelHeight: 3024,
-            creationDate: baseTime.addingTimeInterval(1.6)
+            creationDate: baseTime.addingTimeInterval(1.6),
+            context: MediaContext(captureDate: baseTime.addingTimeInterval(1.6), captureTimeIsReliable: true)
         )
         let distantPhoto = UniversalMediaAsset(
             id: "distant-1",
@@ -468,7 +471,8 @@ final class KeptoraCoreTests: XCTestCase {
             byteCount: 3_000_000,
             pixelWidth: 4032,
             pixelHeight: 3024,
-            creationDate: baseTime.addingTimeInterval(300.0) // 5 minutes later
+            creationDate: baseTime.addingTimeInterval(300.0), // 5 minutes later
+            context: MediaContext(captureDate: baseTime.addingTimeInterval(300.0), captureTimeIsReliable: true)
         )
         
         let bursts = BurstSequenceAnalyzer.analyzeBursts(assets: [photo1, photo2, photo3, distantPhoto])

@@ -13,7 +13,10 @@ final class MobilePurchaseController: ObservableObject {
 
     private var updatesTask: Task<Void, Never>?
 
-    init() {
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         updatesTask = Task { [weak self] in
             await self?.refreshEntitlement()
             for await update in Transaction.updates {
@@ -122,22 +125,25 @@ final class MobilePurchaseController: ObservableObject {
         }
     }
 
+    private static let verifiedTransactionIDKey = "keptora.pro.verifiedTransactionID"
+
     private func refreshEntitlement() async {
         var unlocked = false
-        var hasRevocation = false
+        var count = 0
         for await result in Transaction.currentEntitlements {
+            count += 1
             guard case .verified(let transaction) = result,
                   transaction.productID == Self.productID else { continue }
-            if transaction.revocationDate != nil {
-                hasRevocation = true
-            } else {
+            if transaction.revocationDate == nil {
                 unlocked = true
+                defaults.set(String(transaction.id), forKey: Self.verifiedTransactionIDKey)
+            } else {
+                defaults.removeObject(forKey: Self.verifiedTransactionIDKey)
             }
         }
-        if hasRevocation {
-            isUnlocked = false
-        } else if unlocked {
-            isUnlocked = true
+        if !unlocked && count == 0 {
+            unlocked = defaults.string(forKey: Self.verifiedTransactionIDKey) != nil
         }
+        isUnlocked = unlocked
     }
 }

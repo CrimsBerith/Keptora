@@ -149,6 +149,7 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
     private var minimumCellWidth: CGFloat = 106
     private let loader = MobileGalleryThumbnailLoader.shared
     private let refreshControl = UIRefreshControl()
+    private var lastTopRowUpdate = Date.distantPast
 
     func attach(to collectionView: UICollectionView) {
         self.collectionView = collectionView
@@ -179,11 +180,12 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
             minimumCellWidth = configuration.minimumCellWidth
             collectionView?.collectionViewLayout.invalidateLayout()
         }
-        if appliedStructureVersion != configuration.structureVersion {
+        let structureChanged = appliedStructureVersion != configuration.structureVersion
+        if structureChanged {
             appliedStructureVersion = configuration.structureVersion
             applyStructure(configuration.blocks())
         }
-        refreshVisibleCells()
+        refreshVisibleCells(reloadTop: structureChanged)
     }
 
     private func applyStructure(_ blocks: [MobileGalleryBlock]) {
@@ -229,13 +231,20 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
     /// Selection, protection, scan state and the SwiftUI rows change far more often than the
     /// grid structure. Only on-screen cells are touched, and asset cells skip work when
     /// their state is unchanged.
-    private func refreshVisibleCells() {
+    private func refreshVisibleCells(reloadTop: Bool = false) {
         guard let collectionView, let dataSource else { return }
+        let now = Date()
+        let shouldReloadTop = reloadTop || now.timeIntervalSince(lastTopRowUpdate) >= 0.35
         for indexPath in collectionView.indexPathsForVisibleItems {
             guard let item = dataSource.itemIdentifier(for: indexPath),
                   let cell = collectionView.cellForItem(at: indexPath) else { continue }
             if case .asset = item {
                 if let cell = cell as? MobileGalleryAssetCell { configureAsset(cell, item: item, reloadImage: false) }
+            } else if item == .top {
+                if shouldReloadTop {
+                    lastTopRowUpdate = now
+                    configureRow(cell, item: item)
+                }
             } else {
                 configureRow(cell, item: item)
             }

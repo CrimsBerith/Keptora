@@ -41,9 +41,13 @@ func createPhoto(name: String, title: String, colorA: NSColor, colorB: NSColor, 
     
     let fileURL = outDir.appendingPathComponent(name)
     if let tiff = image.tiffRepresentation,
-       let rep = NSBitmapImageRep(data: tiff),
-       let png = rep.representation(using: .png, properties: [:]) {
-        try? png.write(to: fileURL)
+       let rep = NSBitmapImageRep(data: tiff) {
+        let ext = fileURL.pathExtension.lowercased()
+        let fileType: NSBitmapImageRep.FileType = (ext == "jpg" || ext == "jpeg") ? .jpeg : .png
+        let props: [NSBitmapImageRep.PropertyKey: Any] = fileType == .jpeg ? [.compressionFactor: 0.92] : [:]
+        if let data = rep.representation(using: fileType, properties: props) {
+            try? data.write(to: fileURL)
+        }
     }
     return fileURL
 }

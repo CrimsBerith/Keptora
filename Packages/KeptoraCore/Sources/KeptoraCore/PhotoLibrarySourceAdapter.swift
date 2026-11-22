@@ -39,20 +39,22 @@ public final class PhotoLibraryAssetCache: @unchecked Sendable {
 /// its continuation; otherwise the task group in `withTimeout` waits forever.
 private final class CancellablePhotosRequest: @unchecked Sendable {
     private let lock = NSLock()
+    private let manager: PHImageManager
     private var id: PHImageRequestID?
     private var cancelled = false
     private var abandon: (@Sendable () -> Void)?
+    init(manager: PHImageManager = PHImageManager.default()) { self.manager = manager }
     func bind(_ abandon: @escaping @Sendable () -> Void) {
         lock.lock(); self.abandon = abandon; let shouldCancel = cancelled; lock.unlock()
         if shouldCancel { abandon() }
     }
     func install(_ id: PHImageRequestID) {
         lock.lock(); self.id = id; let shouldCancel = cancelled; lock.unlock()
-        if shouldCancel { PHImageManager.default().cancelImageRequest(id) }
+        if shouldCancel { manager.cancelImageRequest(id) }
     }
     func cancel() {
         lock.lock(); cancelled = true; let current = id; let abandon = self.abandon; lock.unlock()
-        if let current { PHImageManager.default().cancelImageRequest(current) }
+        if let current { manager.cancelImageRequest(current) }
         abandon?()
     }
 }
@@ -176,28 +178,29 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
             PhotoLibraryAssetCache.shared.set(asset, for: asset.localIdentifier)
             guard asset.mediaType == .image || asset.mediaType == .video else { continue }
             let summary: ResourceSummary
-            if let modified = asset.modificationDate, let cached = resourceSummaries[asset.localIdentifier], abs(cached.modified.timeIntervalSince(modified)) < 0.001 {
+            if let modified = asset.modificationDate, let cached = resourceSummaries[asset.localIdentifier], abs(cached.modified.timeIntervalSince(modified)) < 0.001, cached.filename != nil {
                 summary = cached
-            } else if asset.modificationDate == nil, let cached = resourceSummaries[asset.localIdentifier] {
+            } else if asset.modificationDate == nil, let cached = resourceSummaries[asset.localIdentifier], cached.filename != nil {
                 summary = cached
             } else {
                 let mightBeEdited = asset.modificationDate != nil &&
                     abs((asset.modificationDate ?? .distantPast).timeIntervalSince(asset.creationDate ?? .distantPast)) >= 1.0
-                if mightBeEdited || asset.mediaType == .video || index < 200 {
-                    let resources = PHAssetResource.assetResources(for: asset)
-                    let foundFilename = Self.primaryResource(in: resources, mediaType: asset.mediaType)?.originalFilename ?? resources.first?.originalFilename
+                let fastFilename = (asset.value(forKey: "filename") as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let fastFilename, !fastFilename.isEmpty, !mightBeEdited && asset.mediaType != .video {
+                    summary = ResourceSummary(modified: asset.modificationDate ?? .distantPast,
+                        filename: fastFilename,
+                        hasAdjustments: false)
+                } else {
+                    let resources = autoreleasepool { PHAssetResource.assetResources(for: asset) }
+                    let foundFilename = Self.primaryResource(in: resources, mediaType: asset.mediaType)?.originalFilename ?? resources.first?.originalFilename ?? fastFilename
                     let adjustments = resources.contains { $0.type == .adjustmentData || $0.type == .adjustmentBasePhoto || $0.type == .adjustmentBaseVideo }
                     summary = ResourceSummary(modified: asset.modificationDate ?? .distantPast,
                         filename: foundFilename,
                         hasAdjustments: adjustments)
-                } else {
-                    summary = ResourceSummary(modified: asset.modificationDate ?? .distantPast,
-                        filename: nil,
-                        hasAdjustments: false)
                 }
             }
             // Without a modification date a change cannot be detected, so such items are never reused.
-            if asset.modificationDate != nil { summaries[asset.localIdentifier] = summary }
+            if asset.modificationDate != nil && summary.filename != nil { summaries[asset.localIdentifier] = summary }
             let filename = summary.filename ?? (asset.mediaType == .video ? "Video_\(index + 1)" : "Photo_\(index + 1)")
             // PhotoKit has no public size property. Unknown is honest; a completed
             // fingerprint supplies measured bytes without private KVC keys.
@@ -485,7 +488,7 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
             options.isNetworkAccessAllowed = allowNetwork
             options.isSynchronous = false
             let targetSize = CGSize(width: maximumPixelSize, height: maximumPixelSize)
-            let request = CancellablePhotosRequest()
+            let request = CancellablePhotosRequest(manager: Self.cachingImageManager)
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                 let singleShot = SingleShotContinuation(continuation)
@@ -557,7 +560,8 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
             var protectedNames: [String] = []
             fetched.enumerateObjects { asset, _, _ in
                 let resources = PHAssetResource.assetResources(for: asset)
-                if asset.isFavorite || asset.isHidden || Self.isSharedAsset(asset) || resources.contains(where: { $0.type == .adjustmentData || $0.type == .adjustmentBasePhoto }) {
+                if asset.isFavorite || asset.isHidden || Self.isSharedAsset(asset) ||
+                    resources.contains(where: { $0.type == .adjustmentData || $0.type == .adjustmentBasePhoto || $0.type == .adjustmentBaseVideo }) {
                     protectedNames.append(resources.first?.originalFilename ?? asset.localIdentifier)
                 }
             }
@@ -728,7 +732,7 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
     }
 
     private static func isSharedAsset(_ asset: PHAsset) -> Bool {
-#if os(iOS)
+#if os(iOS) || os(macOS)
         return asset.sourceType.contains(.typeCloudShared)
 #else
         return false

@@ -21,7 +21,7 @@ public struct MobileSwipeCleanView: View {
     @State private var dragOffset: CGSize = .zero
     @State private var dragRotation: Double = 0
     @State private var isProcessingSwipe: Bool = false
-    @State private var pendingDeleteID: String?
+    @State private var swipeAnimationTask: Task<Void, Never>?
     @State private var history: [SwipeHistoryEntry] = []
     @State private var showReviewSheet: Bool = false
     @State private var removalAlert: String?
@@ -57,27 +57,19 @@ public struct MobileSwipeCleanView: View {
         )
     }
 
-    private var pendingDeleteOffset: Int {
-        guard let pendingDeleteID,
-              assets.indices.contains(currentIndex),
-              assets[currentIndex].id == pendingDeleteID else { return 0 }
-        return 1
-    }
-
     private var currentAsset: UniversalMediaAsset? {
-        let displayedIndex = currentIndex + pendingDeleteOffset
-        guard displayedIndex >= 0 && displayedIndex < assets.count else { return nil }
-        return assets[displayedIndex]
+        guard assets.indices.contains(currentIndex) else { return nil }
+        return assets[currentIndex]
     }
 
     private var nextAsset: UniversalMediaAsset? {
-        let nextIndex = currentIndex + pendingDeleteOffset + 1
+        let nextIndex = currentIndex + 1
         guard nextIndex >= 0 && nextIndex < assets.count else { return nil }
         return assets[nextIndex]
     }
 
     private var prefetchedAssets: [UniversalMediaAsset] {
-        let firstPrefetchIndex = currentIndex + pendingDeleteOffset + 2
+        let firstPrefetchIndex = currentIndex + 2
         return Array(assets.dropFirst(min(firstPrefetchIndex, assets.count)).prefix(2))
     }
 
@@ -100,7 +92,7 @@ public struct MobileSwipeCleanView: View {
                 if currentAsset != nil {
                     activeDeckView
                 } else if isProcessingSwipe {
-                    ProgressView("Removing…")
+                    ProgressView("Reviewing…")
                 } else {
                     completedView
                 }
@@ -144,6 +136,13 @@ public struct MobileSwipeCleanView: View {
             } message: {
                 if let removalAlert { Text(removalAlert) }
             }
+            .onDisappear {
+                swipeAnimationTask?.cancel()
+                swipeAnimationTask = nil
+                isProcessingSwipe = false
+                dragOffset = .zero
+                dragRotation = 0
+            }
         }
     }
 
@@ -152,7 +151,7 @@ public struct MobileSwipeCleanView: View {
         VStack(spacing: 12) {
             // Header progress
             HStack {
-                let position = currentIndex + pendingDeleteOffset + 1
+                let position = currentIndex + 1
                 Text(L10n.format("%lld of %lld", min(position, assets.count), assets.count))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(MobileKeptoraDesign.secondaryInk)
@@ -218,8 +217,8 @@ public struct MobileSwipeCleanView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
 
-            // Hint Text
-            Text("Swipe left to delete, right to keep")
+            // Swipe decisions only stage a selection. Removal happens after review.
+            Text("Swipe left to mark for removal, right to keep")
                 .font(.caption)
                 .foregroundStyle(MobileKeptoraDesign.secondaryInk)
 
@@ -386,49 +385,30 @@ public struct MobileSwipeCleanView: View {
         isProcessingSwipe = true
         let wasSelected = store.selectedLibraryIDs.contains(current.id)
 
-        if action != .delete {
-            history.append(SwipeHistoryEntry(index: currentIndex, asset: current, wasSelected: wasSelected, action: action))
-        }
+        history.append(SwipeHistoryEntry(index: currentIndex, asset: current, wasSelected: wasSelected, action: action))
 
         switch action {
         case .delete:
             let impact = UINotificationFeedbackGenerator()
             impact.notificationOccurred(.warning)
+            store.errorMessage = nil
+            if !wasSelected {
+                store.selectLibraryItems([current])
+            }
+            guard store.selectedLibraryIDs.contains(current.id) else {
+                history.removeLast()
+                isProcessingSwipe = false
+                dragOffset = .zero
+                dragRotation = 0
+                removalAlert = store.errorMessage ?? L10n.tr("This item cannot be selected for removal.")
+                store.errorMessage = nil
+                return
+            }
             withAnimation(.easeOut(duration: 0.22)) {
                 dragOffset = CGSize(width: -500, height: 0)
                 dragRotation = -15
             }
-            Task {
-                store.errorMessage = nil
-                let removalTask = Task { await store.cleanupLibraryAssetImmediately(current) }
-                try? await Task.sleep(for: .milliseconds(220))
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-                    pendingDeleteID = current.id
-                    dragOffset = .zero
-                    dragRotation = 0
-                }
-                let removed = await removalTask.value
-                if removed {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        currentIndex += 1
-                        pendingDeleteID = nil
-                    }
-                    history.removeAll()
-                } else {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-                        pendingDeleteID = nil
-                    }
-                    if let message = store.errorMessage {
-                        removalAlert = message
-                        store.errorMessage = nil
-                    }
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-                        dragOffset = .zero
-                        dragRotation = 0
-                    }
-                }
-                isProcessingSwipe = false
-            }
+            finishSwipeAfterAnimation()
 
         case .keep:
             let impact = UINotificationFeedbackGenerator()
@@ -448,11 +428,21 @@ public struct MobileSwipeCleanView: View {
             dragOffset = CGSize(width: x, height: y)
             dragRotation = x == 0 ? 0 : (x > 0 ? 15 : -15)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-            dragOffset = .zero
-            dragRotation = 0
-            currentIndex += 1
-            isProcessingSwipe = false
+        finishSwipeAfterAnimation()
+    }
+
+    private func finishSwipeAfterAnimation() {
+        swipeAnimationTask?.cancel()
+        swipeAnimationTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(220)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.18)) {
+                dragOffset = .zero
+                dragRotation = 0
+                currentIndex += 1
+                isProcessingSwipe = false
+            }
         }
     }
 
@@ -460,8 +450,10 @@ public struct MobileSwipeCleanView: View {
         guard !isProcessingSwipe else { return }
         guard let last = history.popLast() else { return }
         currentIndex = last.index
-        if last.action == .keep && last.wasSelected {
+        if last.wasSelected {
             store.selectLibraryItems([last.asset])
+        } else if store.selectedLibraryIDs.contains(last.asset.id) {
+            store.replaceLibrarySelection(store.selectedLibraryIDs.subtracting([last.asset.id]))
         }
         withAnimation(.spring()) {
             dragOffset = .zero
@@ -529,7 +521,7 @@ public struct MobileSwipeCleanView: View {
             }
             .buttonStyle(.plain)
             .disabled(isProcessingSwipe)
-            .accessibilityLabel("Remove Photo")
+            .accessibilityLabel("Mark for removal")
         }
     }
 

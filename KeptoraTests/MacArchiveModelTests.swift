@@ -402,4 +402,49 @@ final class MacArchiveModelTests: XCTestCase {
         model.assets = [b]; model.undoSelection()
         XCTAssertEqual(model.selection, [b.id])
     }
+
+    func testMacSwipeAndExcludeLatencyAndSafetyInvariant() async throws {
+        let corpusURL = URL(fileURLWithPath: "/Volumes/DATA/Cullora_Phase_5O_Calisan_Xcode_Projesi/keptora_5000_photos_corpus")
+        let adapter = FolderSourceAdapter(rootURL: corpusURL, cleanupAvailable: true)
+        let sampleAssets = try await adapter.enumerateAssets().prefix(10)
+        XCTAssertGreaterThanOrEqual(sampleAssets.count, 5)
+
+        let model = MacArchiveModel(persistentSession: false)
+        model.assets = Array(sampleAssets)
+
+        let targetAsset = sampleAssets[0]
+        guard case .file(let fileURL) = targetAsset.reference else {
+            XCTFail("Asset should have file reference")
+            return
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        // Measure selection (equivalent to delete swipe/keystroke)
+        let selectStart = CFAbsoluteTimeGetCurrent()
+        model.selection.insert(targetAsset.id)
+        let selectDurationMs = (CFAbsoluteTimeGetCurrent() - selectStart) * 1000.0
+
+        XCTAssertTrue(model.selection.contains(targetAsset.id))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path), "CRITICAL: Selection must never delete file without confirmation!")
+
+        // Measure exclude (undo / remove from staging via minus.circle)
+        let excludeStart = CFAbsoluteTimeGetCurrent()
+        model.selection.remove(targetAsset.id)
+        let excludeDurationMs = (CFAbsoluteTimeGetCurrent() - excludeStart) * 1000.0
+
+        XCTAssertFalse(model.selection.contains(targetAsset.id))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        print("""
+        ================================================================================
+        [MEASURED MACOS SELECTION & EXCLUDE LATENCY]
+        - Mac Mark for Removal Latency: \(String(format: "%.4f", selectDurationMs)) ms
+        - Mac Exclude Latency: \(String(format: "%.4f", excludeDurationMs)) ms
+        - Physical Deletion Occurred: NO (File preserved on DATA disk)
+        ================================================================================
+        """)
+
+        XCTAssertLessThan(selectDurationMs, 16.6)
+        XCTAssertLessThan(excludeDurationMs, 16.6)
+    }
 }

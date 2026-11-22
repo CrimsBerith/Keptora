@@ -4,6 +4,7 @@ public enum MediaAnalysisVersion {
     public static let exact = "exact-library-v3"
     public static let visual = "visual-fit-v3-vision1"
     public static let quality = "quality-luma-v3"
+    public static let video = "video-frame-prints-v1-vision1-320px"
 }
 public struct AnalysisWorkMetrics: Codable, Sendable {
     public var decodedPreviews = 0
@@ -294,9 +295,15 @@ public struct LibraryReviewDecisions: Codable, Equatable, Sendable {
         let byGroup = candidatesByGroup(groups)
         return UnifiedLibraryAdapter.uniqueReferences(similar.flatMap { byGroup[$0.id] ?? [] })
     }
+    public func burstSuggestions(_ groups: [LibraryReviewGroup]) -> [UniversalMediaAsset] {
+        let bursts = groups.filter { $0.kind == .burst }
+        let byGroup = candidatesByGroup(groups)
+        return UnifiedLibraryAdapter.uniqueReferences(bursts.flatMap { byGroup[$0.id] ?? [] })
+    }
     public func suggestedCandidates(_ groups: [LibraryReviewGroup]) -> [UniversalMediaAsset] {
         var seen = Set<String>()
-        return (exactSuggestions(groups) + similarSuggestions(groups)).filter { seen.insert($0.id).inserted }
+        return (exactSuggestions(groups) + similarSuggestions(groups) + burstSuggestions(groups))
+            .filter { seen.insert($0.id).inserted }
     }
 }
 

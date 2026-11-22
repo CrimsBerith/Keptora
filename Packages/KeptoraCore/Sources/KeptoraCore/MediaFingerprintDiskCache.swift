@@ -35,6 +35,7 @@ public actor MediaFingerprintDiskCache {
     private var entryCount = 0
     private var totalCost = 0
     private var accessTick: Int64 = 0
+    private var pendingAccess: [String: Int64] = [:]
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -100,6 +101,7 @@ public actor MediaFingerprintDiskCache {
             return sqlite3_step(statement) == SQLITE_DONE
         } ?? false
         guard stored else { return }
+        pendingAccess.removeValue(forKey: key)
         if let previousCost { totalCost -= previousCost } else { entryCount += 1 }
         totalCost += cost
         noteWrite()
@@ -107,6 +109,7 @@ public actor MediaFingerprintDiskCache {
     }
 
     public func persistToDisk() async {
+        flushTouches()
         commit()
     }
 
@@ -116,6 +119,8 @@ public actor MediaFingerprintDiskCache {
         if exec("DELETE FROM entries") {
             entryCount = 0
             totalCost = 0
+            pendingAccess.removeAll()
+            _ = exec("PRAGMA wal_checkpoint(TRUNCATE)")
         }
     }
 
@@ -166,6 +171,7 @@ public actor MediaFingerprintDiskCache {
         db = nil
         inTransaction = false
         pendingWrites = 0
+        pendingAccess.removeAll()
     }
 
     @discardableResult
@@ -212,22 +218,36 @@ public actor MediaFingerprintDiskCache {
         pendingWrites = 0
     }
 
-    /// Recording reads lets eviction keep what rescans use (least recently used goes first).
+    /// Keep read access ticks in memory. Persist them in batches so a cache hit stays read-only.
     private func touch(_ key: String) {
-        beginIfNeeded()
         accessTick += 1
-        let tick = accessTick
-        _ = withStatement("UPDATE entries SET last_access = ? WHERE key = ?") { statement -> Bool? in
-            sqlite3_bind_int64(statement, 1, tick)
-            sqlite3_bind_text(statement, 2, key, -1, Self.transient)
-            return sqlite3_step(statement) == SQLITE_DONE
+        pendingAccess[key] = accessTick
+    }
+
+    private func flushTouches() {
+        guard !pendingAccess.isEmpty else { return }
+        beginIfNeeded()
+        let updates = pendingAccess
+        let success = withStatement("UPDATE entries SET last_access = ? WHERE key = ?") { statement -> Bool? in
+            for (key, tick) in updates {
+                sqlite3_reset(statement)
+                sqlite3_clear_bindings(statement)
+                sqlite3_bind_int64(statement, 1, tick)
+                sqlite3_bind_text(statement, 2, key, -1, Self.transient)
+                guard sqlite3_step(statement) == SQLITE_DONE else { return false }
+            }
+            return true
+        } ?? false
+        if success {
+            pendingAccess.removeAll(keepingCapacity: true)
+            noteWrite()
         }
-        noteWrite()
     }
 
     /// Evicts down to 90% of both limits, least recently used first.
     private func evictIfNeeded() {
         guard entryCount > maxEntries || totalCost > maximumBytes else { return }
+        flushTouches()
         let entryTarget = maxEntries - maxEntries / 10, byteTarget = maximumBytes - maximumBytes / 10
         beginIfNeeded()
         while entryCount > entryTarget || totalCost > byteTarget {

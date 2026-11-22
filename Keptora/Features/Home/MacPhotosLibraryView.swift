@@ -17,6 +17,7 @@ struct MacPhotosThumbnail: View {
     @State private var image: NSImage?
     @State private var finished = false
     private static let cachingManager = PHCachingImageManager()
+    static func clearPhotoKitCache() { cachingManager.stopCachingImagesForAllAssets() }
     private var cacheKey: String { "\(asset.id)|\(asset.modificationDate?.timeIntervalSince1970 ?? asset.creationDate?.timeIntervalSince1970 ?? 0)|\(asset.fileRevision?.changeToken ?? "")|\(pixelSize)|\(fit)|\(allowNetwork)" }
     var body: some View {
         // The flexible background sets the size; a filled image in an overlay can't widen the cell past its column.
@@ -89,9 +90,10 @@ struct MacPhotosThumbnail: View {
             photo = fetched
         }
         guard let photo else { return }
-        let request = MacArchiveImageRequest()
+        let request = MacArchiveImageRequest(manager: Self.cachingManager)
         let decoded: NSImage? = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
+                request.bind(continuation)
                 let options = PHImageRequestOptions(); options.deliveryMode = .highQualityFormat
                 options.resizeMode = .fast; options.isNetworkAccessAllowed = allowNetwork
                 let id = Self.cachingManager.requestImage(for: photo, targetSize: NSSize(width: pixelSize, height: pixelSize),
@@ -116,7 +118,7 @@ private final class MacPHAssetCache: @unchecked Sendable {
     func get(_ id: String) -> PHAsset? { cache.object(forKey: id as NSString) }
     func set(_ id: String, asset: PHAsset) { cache.setObject(asset, forKey: id as NSString) }
 }
-private final class MacArchiveThumbnailCache: @unchecked Sendable {
+final class MacArchiveThumbnailCache: @unchecked Sendable {
     static let shared = MacArchiveThumbnailCache()
     private let cache = NSCache<NSString, NSImage>()
     private init() { cache.totalCostLimit = 256 * 1_048_576; cache.countLimit = 1500 }
@@ -126,22 +128,43 @@ private final class MacArchiveThumbnailCache: @unchecked Sendable {
         let cost = cg.map { $0.bytesPerRow * $0.height } ?? Int(image.size.width * image.size.height * 4)
         cache.setObject(image, forKey: key as NSString, cost: cost)
     }
+    func clear() { cache.removeAllObjects() }
 }
 private final class MacArchiveImageRequest: @unchecked Sendable {
     private let lock = NSLock()
+    private let manager: PHImageManager
     private var id = PHInvalidImageRequestID
     private var cancelled = false
     private var resumed = false
+    private var continuation: CheckedContinuation<NSImage?, Never>?
+
+    init(manager: PHImageManager) { self.manager = manager }
+
+    func bind(_ continuation: CheckedContinuation<NSImage?, Never>) {
+        lock.lock()
+        let cancelNow = cancelled
+        if !cancelNow { self.continuation = continuation }
+        lock.unlock()
+        if cancelNow { continuation.resume(returning: nil) }
+    }
+
     func install(_ value: PHImageRequestID) {
         lock.lock(); id = value; let cancelNow = cancelled; lock.unlock()
-        if cancelNow { PHImageManager.default().cancelImageRequest(value) }
+        if cancelNow { manager.cancelImageRequest(value) }
     }
     func cancel() {
-        lock.lock(); cancelled = true; let value = id; lock.unlock()
-        if value != PHInvalidImageRequestID { PHImageManager.default().cancelImageRequest(value) }
+        lock.lock()
+        cancelled = true
+        let value = id
+        let continuation = resumed ? nil : self.continuation
+        resumed = true
+        self.continuation = nil
+        lock.unlock()
+        if value != PHInvalidImageRequestID { manager.cancelImageRequest(value) }
+        continuation?.resume(returning: nil)
     }
     func resume(_ operation: () -> Void) {
-        lock.lock(); let shouldResume = !resumed; resumed = true; lock.unlock()
+        lock.lock(); let shouldResume = !resumed; resumed = true; continuation = nil; lock.unlock()
         if shouldResume { operation() }
     }
 }

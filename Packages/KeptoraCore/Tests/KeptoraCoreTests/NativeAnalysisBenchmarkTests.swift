@@ -10,8 +10,8 @@ import Darwin
 final class NativeAnalysisBenchmarkTests: XCTestCase {
     func testLargeLocalCorpusColdAndWarm() async throws {
         guard let value = ProcessInfo.processInfo.environment["KEPTORA_BENCHMARK_ITEMS"],
-              let count = Int(value), [2000, 3000].contains(count) else {
-            throw XCTSkip("Set KEPTORA_BENCHMARK_ITEMS=2000 or 3000 to measure actual Apple decoding and hashing.")
+              let count = Int(value), [2000, 3000, 5000, 6000].contains(count) else {
+            throw XCTSkip("Set KEPTORA_BENCHMARK_ITEMS=2000, 3000, 5000, or 6000 to measure actual Apple decoding and hashing.")
         }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

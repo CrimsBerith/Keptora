@@ -10,6 +10,9 @@ struct SideBySideCompareView: View {
     @State private var leftIndex: Int = 0
     @State private var rightIndex: Int = 1
     @State private var focusedPane: Pane = .right
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var panOffset: CGSize = .zero
+    @State private var isSynchronizedZoom: Bool = true
 
     enum Pane {
         case left, right
@@ -79,6 +82,42 @@ struct SideBySideCompareView: View {
                     .foregroundStyle(KeptoraDesign.secondaryInk)
             }
             Spacer()
+
+            HStack(spacing: 6) {
+                Button {
+                    zoomScale = max(1.0, zoomScale - 0.5)
+                    if zoomScale == 1.0 { panOffset = .zero }
+                } label: {
+                    Image(systemName: "minus.magnifyingglass")
+                }
+                .disabled(zoomScale <= 1.0)
+                .help("Zoom Out")
+
+                Text(String(format: "%.1f×", zoomScale))
+                    .font(.caption.monospacedDigit())
+                    .frame(width: 32)
+
+                Button {
+                    zoomScale = min(5.0, zoomScale + 0.5)
+                } label: {
+                    Image(systemName: "plus.magnifyingglass")
+                }
+                .disabled(zoomScale >= 5.0)
+                .help("Zoom In")
+
+                if zoomScale > 1.0 {
+                    Button {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                            zoomScale = 1.0
+                            panOffset = .zero
+                        }
+                    } label: {
+                        Text(verbatim: "1×")
+                    }
+                    .help("Reset Zoom")
+                }
+            }
+            .controlSize(.small)
 
             if assets.count > 1 {
                 Button {
@@ -169,10 +208,24 @@ struct SideBySideCompareView: View {
                 }
             }
 
-            MacPhotosThumbnail(asset: asset, pixelSize: 1600, fit: true, allowNetwork: true)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.2), lineWidth: 1))
+            GeometryReader { geo in
+                MacPhotosThumbnail(asset: asset, pixelSize: 1600, fit: true, allowNetwork: true)
+                    .scaleEffect(isSynchronizedZoom ? zoomScale : 1.0)
+                    .offset(isSynchronizedZoom ? panOffset : .zero)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                    .gesture(
+                        DragGesture()
+                            .onChanged { value in
+                                if isSynchronizedZoom && zoomScale > 1.0 {
+                                    panOffset = value.translation
+                                }
+                            }
+                    )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.2), lineWidth: 1))
 
             metadataCard(for: asset, other: isLeft ? rightAsset : leftAsset, isLeft: isLeft)
 

@@ -37,6 +37,7 @@ final class AnalysisProgressGate: @unchecked Sendable {
 public actor LibraryAnalysisCoordinator {
     private var session = AnalysisSessionProgress()
     private var lastProgress: [AnalysisStage: Date] = [:]
+    private var lastProcessed: [AnalysisStage: Int] = [:]
     private let receive: @Sendable (LibraryAnalysisUpdate) async -> Void
     private var configuration = LibraryConfiguration()
     private var control: LibraryAnalysisControl?
@@ -44,8 +45,10 @@ public actor LibraryAnalysisCoordinator {
 
     private func progress(_ stage: AnalysisStage, done: Int, total: Int) async {
         guard session.stages[stage]?.isTerminal != true else { return }
+        guard done >= (lastProcessed[stage] ?? 0) else { return }
         let now = Date()
         guard done == 0 || done == total || now.timeIntervalSince(lastProgress[stage] ?? .distantPast) >= 0.35 else { return }
+        lastProcessed[stage] = done
         lastProgress[stage] = now
         let value = AnalysisStageProgress(status: .running, processed: done, total: total)
         session.update(stage, value); await receive(.progress(stage, value))
@@ -65,6 +68,7 @@ public actor LibraryAnalysisCoordinator {
                     forwardPartialCatalogue: Bool = true,
                     checkpointUpdate: @escaping @Sendable (UniversalScanCheckpoint) -> Void = { _ in }) async throws {
         self.configuration = configuration; self.control = control
+        lastProgress.removeAll(); lastProcessed.removeAll()
         // Decode the fingerprint cache while the catalogue loads instead of on the first lookup.
         Task.detached(priority: .utility) { await MediaFingerprintDiskCache.shared.prewarm() }
         try await control?.waitIfPaused()

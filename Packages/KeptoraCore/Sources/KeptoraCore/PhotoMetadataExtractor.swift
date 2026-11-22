@@ -53,6 +53,7 @@ public struct DetailedPhotoMetadata: Codable, Sendable, Hashable {
     public let longitude: Double?
     public let altitude: Double?
     public let orientation: Int?           // EXIF orientation (1-8)
+    public let isLivePhoto: Bool
     
     public init(
         cameraMake: String? = nil,
@@ -75,7 +76,8 @@ public struct DetailedPhotoMetadata: Codable, Sendable, Hashable {
         latitude: Double? = nil,
         longitude: Double? = nil,
         altitude: Double? = nil,
-        orientation: Int? = nil
+        orientation: Int? = nil,
+        isLivePhoto: Bool = false
     ) {
         self.cameraMake = cameraMake
         self.cameraModel = cameraModel
@@ -98,6 +100,7 @@ public struct DetailedPhotoMetadata: Codable, Sendable, Hashable {
         self.longitude = longitude
         self.altitude = altitude
         self.orientation = orientation
+        self.isLivePhoto = isLivePhoto
     }
     
     /// User-friendly formatted shutter speed string (e.g. "1/1000s" or "0.5s").
@@ -147,9 +150,20 @@ public enum PhotoMetadataExtractor: Sendable {
         let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
         let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
         let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any] ?? [:]
+        let makerApple = properties["{MakerApple}" as CFString] as? [CFString: Any]
+            ?? (properties[kCGImagePropertyMakerAppleDictionary] as? [CFString: Any])
+            ?? [:]
+        let livePhotoContentID = makerApple["17" as CFString] as? String
+        let isLivePhoto = livePhotoContentID != nil && !livePhotoContentID!.isEmpty
         
-        let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
-        let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let rawWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let rawHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue
+            ?? (tiff[kCGImagePropertyTIFFOrientation] as? NSNumber)?.intValue
+            ?? 1
+        let swapsDimensions = (5...8).contains(orientation)
+        let width = swapsDimensions ? rawHeight : rawWidth
+        let height = swapsDimensions ? rawWidth : rawHeight
         let mp = Double(width * height) / 1_000_000.0
         
         let cameraMake = (tiff[kCGImagePropertyTIFFMake] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -170,8 +184,6 @@ public enum PhotoMetadataExtractor: Sendable {
         
         let exposureBias = (exif[kCGImagePropertyExifExposureBiasValue] as? NSNumber)?.doubleValue
         let flashFired = (exif[kCGImagePropertyExifFlash] as? NSNumber).map { ($0.intValue & 1) != 0 }
-        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue
-        
         let colorModel = properties[kCGImagePropertyColorModel] as? String
         
         // Parse date
@@ -179,7 +191,15 @@ public enum PhotoMetadataExtractor: Sendable {
         let dateString = (exif[kCGImagePropertyExifDateTimeOriginal] as? String) ?? (tiff[kCGImagePropertyTIFFDateTime] as? String)
         if let dateString {
             let offset = exif["OffsetTimeOriginal" as CFString] as? String
-            dateCaptured = DateParsingCache.parse(dateString: dateString, offset: offset)
+            if var baseDate = DateParsingCache.parse(dateString: dateString, offset: offset) {
+                if let subsecStr = (exif[kCGImagePropertyExifSubsecTimeOriginal] as? String) ?? (exif["SubSecTimeOriginal" as CFString] as? String) {
+                    let digits = subsecStr.filter(\.isNumber)
+                    if !digits.isEmpty, let frac = Double("0.\(digits)") {
+                        baseDate = baseDate.addingTimeInterval(frac)
+                    }
+                }
+                dateCaptured = baseDate
+            }
         }
         
         // Parse GPS
@@ -223,7 +243,8 @@ public enum PhotoMetadataExtractor: Sendable {
             latitude: lat,
             longitude: lon,
             altitude: alt,
-            orientation: orientation
+            orientation: orientation,
+            isLivePhoto: isLivePhoto
         )
     }
 }

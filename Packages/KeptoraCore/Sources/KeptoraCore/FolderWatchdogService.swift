@@ -16,11 +16,13 @@ public actor FolderWatchdogService {
     private var fileDescriptor: CInt = -1
     private(set) public var status: WatchdogStatus = .stopped
     private var knownDigests: Set<String> = []
+    private var debounceTask: Task<Void, Never>?
     
     public init() {}
 
     deinit {
         source?.cancel()
+        debounceTask?.cancel()
     }
     
     /// Updates the known digest set for instant matching.
@@ -51,7 +53,7 @@ public actor FolderWatchdogService {
         dispatchSource.setEventHandler { [weak self] in
             guard let self else { return }
             Task {
-                await self.checkForNewFiles(in: folderURL, onDuplicateDetected: onDuplicateDetected)
+                await self.scheduleDebouncedScan(folderURL: folderURL, onDuplicateDetected: onDuplicateDetected)
             }
         }
         
@@ -66,6 +68,8 @@ public actor FolderWatchdogService {
     
     /// Halts active monitoring and closes descriptors.
     public func stopMonitoring() {
+        debounceTask?.cancel()
+        debounceTask = nil
         if let source {
             source.cancel()
             self.source = nil
@@ -74,11 +78,23 @@ public actor FolderWatchdogService {
         fileDescriptor = -1
         status = .stopped
     }
+
+    private func scheduleDebouncedScan(
+        folderURL: URL,
+        onDuplicateDetected: @escaping @Sendable (_ filename: String, _ matchDigest: String) -> Void
+    ) {
+        debounceTask?.cancel()
+        debounceTask = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            await self.checkForNewFiles(in: folderURL, onDuplicateDetected: onDuplicateDetected)
+        }
+    }
     
     private func checkForNewFiles(
         in folderURL: URL,
         onDuplicateDetected: @escaping @Sendable (_ filename: String, _ matchDigest: String) -> Void
-    ) {
+    ) async {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: folderURL,
             includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
@@ -88,6 +104,9 @@ public actor FolderWatchdogService {
         // Scan newly added files
         let recentCutoff = Date().addingTimeInterval(-15) // modified in last 15 seconds
         for file in files {
+            guard SupportedMediaExtensions.allMedia.contains(file.pathExtension.lowercased()) else {
+                continue
+            }
             guard let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
                   let modDate = values.contentModificationDate,
                   modDate >= recentCutoff,
@@ -95,15 +114,11 @@ public actor FolderWatchdogService {
                 continue
             }
             
-            // Check digest if file has completed writing
-            if let data = try? Data(contentsOf: file, options: .mappedIfSafe) {
-                #if canImport(CryptoKit)
-                let hash = SHA256.hash(data: data)
-                let digest = hash.map { String(format: "%02x", $0) }.joined()
+            // Check streaming digest
+            if let digest = try? await StreamingSHA256.file(at: file, progress: { _ in }).digest {
                 if self.knownDigests.contains(digest) {
                     onDuplicateDetected(file.lastPathComponent, digest)
                 }
-                #endif
             }
         }
     }

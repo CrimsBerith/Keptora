@@ -2,7 +2,7 @@ import Foundation
 
 public enum SupportedMediaExtensions {
     public static let standardImages: Set<String> = [
-        "jpg", "jpeg", "heic", "heif", "png", "tif", "tiff", "gif", "bmp", "webp"
+        "jpg", "jpeg", "heic", "heif", "png", "tif", "tiff", "gif", "bmp", "webp", "jxl", "avif"
     ]
 
     public static let rawImages: Set<String> = [

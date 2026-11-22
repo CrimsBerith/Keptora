@@ -1,7 +1,7 @@
 import SwiftUI
 import KeptoraCore
 
-enum SidebarRoute: String, CaseIterable, Identifiable, Hashable {
+enum SidebarRoute: String, CaseIterable, Identifiable, Hashable, Codable {
     case archive
     case exact
     case similar

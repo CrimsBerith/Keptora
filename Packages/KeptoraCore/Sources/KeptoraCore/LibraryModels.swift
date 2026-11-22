@@ -212,6 +212,13 @@ public enum UniversalKeeperPolicy: Sendable {
         if lhsScore != rhsScore {
             return lhsScore > rhsScore
         }
+
+        // 1b. Real camera photos preferred over screenshots
+        let lhsScreenshot = lhs.context?.isScreenshot ?? false
+        let rhsScreenshot = rhs.context?.isScreenshot ?? false
+        if lhsScreenshot != rhsScreenshot {
+            return !lhsScreenshot
+        }
         
         // 2. Higher Resolution (Total Megapixels)
         let lhsPixels = lhs.pixelWidth * lhs.pixelHeight
@@ -249,6 +256,7 @@ public enum UniversalKeeperPolicy: Sendable {
         if asset.hasAdjustments { score += 5_000 }
         if asset.isSharedLibraryAsset { score += 2_000 }
         if asset.isHidden { score += 1_000 }
+        if asset.context?.isScreenshot == true { score -= 3_000 }
         
         return score
     }
@@ -295,13 +303,22 @@ public struct UniversalSimilarityGroup: Identifiable, Hashable, Codable, Sendabl
         mediaKind: UniversalMediaKind? = nil,
         keeperID: String? = nil
     ) {
-        let ordered = assets.sorted(by: UniversalKeeperPolicy.prefersAsKeeper)
         self.id = id
-        self.assets = ordered
         self.strength = strength
         self.maximumDistance = maximumDistance
-        self.mediaKind = mediaKind ?? ordered.first?.mediaKind ?? .image
-        self.keeperID = keeperID ?? ordered.first?.id ?? ""
+        let resolvedKeeperID = keeperID ?? assets.sorted(by: UniversalKeeperPolicy.prefersAsKeeper).first?.id ?? ""
+        self.keeperID = resolvedKeeperID
+        if let keeperIndex = assets.firstIndex(where: { $0.id == resolvedKeeperID }), keeperIndex > 0 {
+            var reordered = assets
+            let keeper = reordered.remove(at: keeperIndex)
+            reordered.insert(keeper, at: 0)
+            self.assets = reordered
+        } else if keeperID == nil {
+            self.assets = assets.sorted(by: UniversalKeeperPolicy.prefersAsKeeper)
+        } else {
+            self.assets = assets
+        }
+        self.mediaKind = mediaKind ?? self.assets.first?.mediaKind ?? .image
     }
 
     public var keeper: UniversalMediaAsset? { assets.first { $0.id == keeperID } }

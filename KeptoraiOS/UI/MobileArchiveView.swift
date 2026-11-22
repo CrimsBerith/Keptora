@@ -147,12 +147,15 @@ enum MobileGalleryProjectionBuilder {
             ? makeSections(filtered, criteria: criteria, sortBySize: input.sortBySize)
             : []
         if Task.isCancelled { return nil }
-        let blocks = LibraryReviewBlock.make(
-            assets: filtered,
-            groups: input.reviewGroups,
-            quality: input.qualityAssessments,
-            smart: true
-        )
+        let needsReviewBlocks = criteria.finding != .all || criteria.smartOrder
+        let blocks = needsReviewBlocks
+            ? LibraryReviewBlock.make(
+                assets: filtered,
+                groups: input.reviewGroups,
+                quality: input.qualityAssessments,
+                smart: true
+            )
+            : []
         var membership: [String: [LibraryReviewGroup]] = [:]
         for group in input.reviewGroups {
             for asset in group.assets {

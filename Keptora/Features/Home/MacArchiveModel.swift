@@ -436,6 +436,49 @@ final class MacArchiveModel: ObservableObject {
         undoManager?.setActionName(L10n.tr("Selection"))
         selection = next.ids; decisions = next.decisions; updateUndoAvailability(); persistDecisions()
     }
+
+    func stripLocationForPrivacy(_ item: UniversalMediaAsset) async {
+        guard canEditLibrary, !busy, !loading, !analyzing,
+              case .file(let url) = item.reference,
+              item.context?.location != nil else { return }
+        let resources = operationResources.union([LibraryFileIdentity.volumeKey(for: url)])
+        guard let lease = operations.acquire(resources, mode: .write) else {
+            error = L10n.tr("Another operation is using this storage. Wait for it to finish or cancel its scan.")
+            return
+        }
+        busy = true
+        status = L10n.tr("Removing location metadata…")
+        defer {
+            busy = false
+            status = nil
+            operations.release(lease)
+            drainRefresh()
+        }
+        do {
+            let revision = try await Task.detached(priority: .utility) {
+                try await MetadataDoctorEngine.stripLocationDataIncludingMovieCompanion(at: url)
+                guard let revision = LibraryFileRevision.capture(at: url) else {
+                    throw UniversalScanError.inaccessibleAsset(item.displayName)
+                }
+                return revision
+            }.value
+            guard let index = assets.firstIndex(where: { $0.id == item.id }) else { return }
+            var context = assets[index].context ?? MediaContext()
+            context.location = nil
+            assets[index] = assets[index].with(context: .some(context), fileRevision: .some(revision))
+            exact.removeAll { $0.assets.contains(where: { $0.id == item.id }) }
+            similar = Self.removing([item.id], from: similar)
+            similarVideos = Self.removing([item.id], from: similarVideos)
+            burstGroups = Self.removing([item.id], from: burstGroups)
+            fingerprints.removeValue(forKey: item.id)
+            invalidateGroups()
+            analysisCacheDirty = true
+            scheduleAnalysisSave()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     private func updateUndoAvailability() { canUndoSelection = selectionSession.canUndo; canRedoSelection = selectionSession.canRedo }
     private func persistDecisions() { scheduleSave() }
     private func reconcileSelection(previousSelection: [UniversalMediaAsset] = []) {
@@ -717,6 +760,7 @@ final class MacArchiveModel: ObservableObject {
                 exact.removeAll { !$0.assets.allSatisfy { valid.contains($0.id) } }
                 similar.removeAll { !$0.assets.allSatisfy { valid.contains($0.id) } }
                 similarVideos.removeAll { !$0.assets.allSatisfy { valid.contains($0.id) } }
+                burstGroups.removeAll { !$0.assets.allSatisfy { valid.contains($0.id) } }
                 let currentByID = Dictionary(catalogue.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 exact = exact.map { .init(digest: $0.digest, assets: $0.assets.compactMap { currentByID[$0.id] }, keeperID: $0.keeperID) }
                 func rebaseGroups(_ groups: [UniversalSimilarityGroup]) -> [UniversalSimilarityGroup] {
@@ -724,6 +768,10 @@ final class MacArchiveModel: ObservableObject {
                                        strength: $0.strength, mediaKind: $0.mediaKind, keeperID: $0.keeperID) }
                 }
                 similar = rebaseGroups(similar); similarVideos = rebaseGroups(similarVideos)
+                burstGroups = burstGroups.map {
+                    BurstSequenceGroup(id: $0.id, assets: $0.assets.compactMap { currentByID[$0.id] },
+                                       keeperID: $0.keeperID, timeSpanSeconds: $0.timeSpanSeconds)
+                }
                 qualityAssessments = qualityAssessments.filter { valid.contains($0.key) }
                 fingerprints = fingerprints.filter { valid.contains($0.key) }
                 analysisIssues = analysisIssues.filter { valid.contains($0.assetID) }
@@ -869,7 +917,7 @@ final class MacArchiveModel: ObservableObject {
         if snapshot.contains(where: \.isProtectedFromGlobalSelection) {
             return .manualSelection
         }
-        let suggestedIDs = Set(exactSuggestionCandidates().map(\.id)).union(similarSuggestionCandidates().map(\.id))
+        let suggestedIDs = Set(decisions.suggestedCandidates(reviewGroups).map(\.id))
         let snapshotIDs = Set(snapshot.map(\.id))
         if !snapshotIDs.isEmpty && snapshotIDs.isSubset(of: suggestedIDs) {
             return .suggestedCopies

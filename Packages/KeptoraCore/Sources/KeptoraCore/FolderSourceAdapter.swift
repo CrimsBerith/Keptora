@@ -61,11 +61,25 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
         ) else { throw UniversalScanError.inaccessibleAsset(rootURL.lastPathComponent) }
 
         var assets: [UniversalMediaAsset] = []
+        var visitedDirInodes = Set<String>()
         while let url = enumerator.nextObject() as? URL {
             try Task.checkCancellation(); try await control?.waitIfPaused()
-            if configuration.excludesDirectory(url.lastPathComponent),
-               (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
-                enumerator.skipDescendants(); continue
+            let filename = url.lastPathComponent
+            if filename.hasPrefix(".") && filename.lowercased().hasSuffix(".icloud") {
+                continue
+            }
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                if configuration.excludesDirectory(filename) {
+                    enumerator.skipDescendants(); continue
+                }
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                   let inode = attrs[.systemFileNumber] as? NSNumber {
+                    let dev = (attrs[.systemNumber] as? NSNumber)?.uint64Value ?? 0
+                    let identity = "\(dev):\(inode.uint64Value)"
+                    if !visitedDirInodes.insert(identity).inserted {
+                        enumerator.skipDescendants(); continue
+                    }
+                }
             }
             let ext = url.pathExtension.lowercased()
             guard supportedExtensions.contains(ext), !configuration.excludesExtension(ext) else { continue }
@@ -91,7 +105,7 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
                     context: MediaContext(location: metadata.flatMap { m in
                         guard let lat = m.latitude, let lon = m.longitude else { return nil }
                         return MediaLocation(latitude: lat, longitude: lon)
-                    }, captureDate: metadata?.dateCaptured, captureTimeIsReliable: metadata?.captureTimeIsReliable == true, camera: metadata?.cameraModel, captureDateText: metadata?.dateCapturedText),
+                    }, captureDate: metadata?.dateCaptured, captureTimeIsReliable: metadata?.captureTimeIsReliable == true, camera: metadata?.cameraModel, isLivePhoto: metadata?.isLivePhoto == true, captureDateText: metadata?.dateCapturedText),
                     fileRevision: LibraryFileRevision.capture(at: url)
                 )
             )
@@ -140,8 +154,9 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
             throw UniversalScanError.unsupportedReference
         }
         try await ensureLocal(url, allowNetwork: allowNetwork)
+        let assetOptions: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: false]
         return try await UniversalVideoFrameSampler.sample(
-            avAsset: AVURLAsset(url: url),
+            avAsset: AVURLAsset(url: url, options: assetOptions),
             maximumPixelSize: maximumPixelSize
         )
     }

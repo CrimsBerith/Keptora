@@ -201,6 +201,7 @@ final class MobileKeptoraStore: ObservableObject {
     @Published var libraryCollectionKind: String? { didSet { bumpGalleryRevision() } }
     @Published var cleanupStatus: String?
     private var catalogueTask: Task<Void, Never>?
+    private var isRestoringSavedSources = false
     private var catalogueGeneration = UUID()
     private var scanGeneration = UUID()
     private var selectionRevision: UInt64 = 0
@@ -547,7 +548,7 @@ final class MobileKeptoraStore: ObservableObject {
             UserDefaults.standard.set(folderBookmarks, forKey: "Keptora.UnifiedFolderBookmarks.iOS")
             if !photosConnected { source = .folder(url) }
             resetResults(clearCheckpoint: false)
-            Task { await loadCatalogue() }
+            if !isRestoringSavedSources { Task { await loadCatalogue() } }
         } catch { url.stopAccessingSecurityScopedResource(); errorMessage = error.localizedDescription }
     }
 
@@ -874,6 +875,10 @@ final class MobileKeptoraStore: ObservableObject {
             }
         }
         similarityGroups = rebase(similarityGroups); similarVideoGroups = rebase(similarVideoGroups)
+        burstGroups = burstGroups.filter { valid($0.assets) }.map {
+            BurstSequenceGroup(id: $0.id, assets: $0.assets.map { current[$0.id] ?? $0 },
+                               keeperID: $0.keeperID, timeSpanSeconds: $0.timeSpanSeconds)
+        }
         qualityAssessments = qualityAssessments.filter { unchangedIDs.contains($0.key) }
         analysisIssues = analysisIssues.filter { unchangedIDs.contains($0.assetID) }
         scanFingerprintsByAssetID = scanFingerprintsByAssetID.filter { unchangedIDs.contains($0.key) }
@@ -906,7 +911,7 @@ final class MobileKeptoraStore: ObservableObject {
         if snapshot.contains(where: \.isProtectedFromGlobalSelection) {
             return .manualSelection
         }
-        let suggestedIDs = Set(exactSuggestionCandidates().map(\.id)).union(similarSuggestionCandidates().map(\.id))
+        let suggestedIDs = Set(decisions.suggestedCandidates(reviewGroups).map(\.id))
         let snapshotIDs = Set(snapshot.map(\.id))
         if !snapshotIDs.isEmpty && snapshotIDs.isSubset(of: suggestedIDs) {
             return .suggestedCopies
@@ -938,7 +943,11 @@ final class MobileKeptoraStore: ObservableObject {
             resolveFolderCandidates: { [weak self] in
                 guard let self else { return [] }
                 let adapter = unifiedAdapter
-                return try await LibraryCleanupPreflight().prepare(snapshot.filter { if case .file = $0.reference { return true }; return false }, adapter: adapter)
+                return try await LibraryCleanupPreflight().prepare(
+                    snapshot.filter { if case .file = $0.reference { return true }; return false },
+                    adapter: adapter,
+                    reviewedFingerprints: scanFingerprintsByAssetID
+                )
             }, onSuccess: { [weak self] in self?.selectedLibraryIDs.removeAll(); self?.saveLibrarySelection() })
     }
 
@@ -966,7 +975,11 @@ final class MobileKeptoraStore: ObservableObject {
             selection: [current],
             intent: .manualSelection,
             resolveFolderCandidates: { [self] in
-                try await LibraryCleanupPreflight().prepare([current], adapter: unifiedAdapter)
+                try await LibraryCleanupPreflight().prepare(
+                    [current],
+                    adapter: unifiedAdapter,
+                    reviewedFingerprints: scanFingerprintsByAssetID
+                )
             },
             onSuccess: {}
         )
@@ -977,6 +990,7 @@ final class MobileKeptoraStore: ObservableObject {
         if saved.isEmpty, let legacy = UserDefaults.standard.data(forKey: bookmarkKey) { saved["legacy"] = legacy }
         folderBookmarks = saved
         connectionErrors.removeAll()
+        isRestoringSavedSources = true
         for (previousID, bookmark) in saved {
             do {
                 var stale = false
@@ -989,8 +1003,10 @@ final class MobileKeptoraStore: ObservableObject {
                 }
             } catch { connectionErrors.append(L10n.tr("Reconnect an unavailable folder in Sources.")) }
         }
+        isRestoringSavedSources = false
         UserDefaults.standard.set(folderBookmarks, forKey: "Keptora.UnifiedFolderBookmarks.iOS")
         UserDefaults.standard.set(Array(scanSourceSelection.excludedIDs).sorted(), forKey: AppStorageKeys.iOSExcludedScanSources)
+        if !connectedFolders.isEmpty { Task { await loadCatalogue() } }
     }
 
     func startScan(allowNetwork: Bool = false) {
@@ -998,15 +1014,18 @@ final class MobileKeptoraStore: ObservableObject {
         scanTask?.cancel(); catalogueTask?.cancel()
         catalogueGeneration = UUID(); isLoadingCatalogue = false
         let generation = UUID(); scanGeneration = generation
-        let adapter = scanAdapter
         checkpointSequence += 1
         #if DEBUG
         let checkpointURL = isSyntheticScanUITesting ? nil : scanCheckpointFileURL
-        let configuration = isSyntheticScanUITesting ? LibraryConfiguration(similarityEnabled: false) : LibraryConfiguration()
+        let configuration = isSyntheticScanUITesting ? LibraryConfiguration(similarityEnabled: false) : LibraryConfiguration.stored()
         #else
         let checkpointURL = scanCheckpointFileURL
-        let configuration = LibraryConfiguration()
+        let configuration = LibraryConfiguration.stored()
         #endif
+        for (id, root) in folderScopes {
+            folderAdapters[id] = FolderSourceAdapter(rootURL: root, cleanupAvailable: true, configuration: configuration)
+        }
+        let adapter = scanAdapter
         let checkpointTicket = checkpointSequence
         lastScanAllowedNetwork = allowNetwork; suspendedForBackground = false
         similarityError = nil; videoSimilarityError = nil
@@ -1083,6 +1102,7 @@ final class MobileKeptoraStore: ObservableObject {
             sourceCatalogue = updatedCatalogue
             assets = updatedAssets
             coverage = connectedSources.compactMap { source in reports.first { $0.id == source.id } ?? coverage.first { $0.id == source.id } }
+            #if DEBUG
             if isSyntheticScanUITesting,
                let sourceID = syntheticScanSourceAdapter?.source.id,
                let sourceProgress = reports.first(where: { $0.id == sourceID }) {
@@ -1092,6 +1112,7 @@ final class MobileKeptoraStore: ObservableObject {
                     current: L10n.tr("Loading sources")
                 )
             }
+            #endif
             await reconcileLibrarySelectionAsync(previous: previous)
         case .progress(let stage, let value):
             guard sessionProgress.stages[stage]?.isTerminal != true || value.isTerminal else { return }

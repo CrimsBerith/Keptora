@@ -12,6 +12,15 @@ public actor FolderQuarantineExecutor {
         self.beforeQuarantineMove = beforeQuarantineMove
     }
 
+    public static func verifyAvailableCapacity(at directory: URL, requiredBytes: Int64) -> Bool {
+        guard let values = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+              let available = values.volumeAvailableCapacityForImportantUsage else {
+            return true
+        }
+        let margin: Int64 = 64 * 1024 * 1024
+        return available >= (requiredBytes + margin)
+    }
+
     public func preflight(root: URL) -> Bool {
         let values = try? root.resourceValues(forKeys: [.isWritableKey, .isDirectoryKey])
         return values?.isDirectory == true && values?.isWritable == true

@@ -33,3 +33,5 @@ graphify-out/
 .caveman/*
 !.caveman/config.json
 .caveman-active
+keptora_5000_photos_corpus/
+TestCorpus_5000/

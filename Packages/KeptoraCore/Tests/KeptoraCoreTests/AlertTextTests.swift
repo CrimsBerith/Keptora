@@ -25,4 +25,10 @@ final class AlertTextTests: XCTestCase {
         XCTAssertEqual(parts.title, "Restore failed.")
         XCTAssertNil(parts.detail)
     }
+
+    func testFilenameExtensionDoesNotSplitSentence() {
+        let parts = AlertText.split("Cannot open IMG_1024.HEIC. Try again.")
+        XCTAssertEqual(parts.title, "Cannot open IMG_1024.HEIC.")
+        XCTAssertEqual(parts.detail, "Try again.")
+    }
 }

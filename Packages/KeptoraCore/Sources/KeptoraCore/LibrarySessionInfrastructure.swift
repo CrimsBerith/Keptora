@@ -324,14 +324,26 @@ public enum LibraryFileFamilies {
     /// Same capture basename: editing sidecars, RAW/JPEG and Live Photo motion components.
     /// Warnings never silently expand a manual deletion to unseen files.
     public static func omittedCompanions(for assets: [UniversalMediaAsset]) -> [URL] {
-        let selected = Set(assets.compactMap { asset -> URL? in if case .file(let url) = asset.reference { return url.standardizedFileURL }; return nil })
+        let selectedURLs = assets.compactMap { asset -> URL? in
+            if case .file(let url) = asset.reference { return url.standardizedFileURL }
+            return nil
+        }
         let extensions: Set<String> = ["jpg", "jpeg", "heic", "heif", "dng", "raw", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "mov", "mp4", "xmp", "aae"]
         var omitted: Set<URL> = []
-        for url in selected where extensions.contains(url.pathExtension.lowercased()) {
-            let base = url.deletingPathExtension().lastPathComponent.lowercased()
-            let siblings = (try? FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: [.isRegularFileKey])) ?? []
-            for sibling in siblings where extensions.contains(sibling.pathExtension.lowercased()) && sibling.deletingPathExtension().lastPathComponent.lowercased() == base {
-                if !selected.contains(sibling.standardizedFileURL), (try? sibling.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { omitted.insert(sibling) }
+        let byDirectory = Dictionary(grouping: selectedURLs, by: { $0.deletingLastPathComponent().standardizedFileURL })
+        for (directory, selectedInDirectory) in byDirectory {
+            let eligible = selectedInDirectory.filter { extensions.contains($0.pathExtension.lowercased()) }
+            guard !eligible.isEmpty else { continue }
+            let selected = Set(selectedInDirectory)
+            let basenames = Set(eligible.map { $0.deletingPathExtension().lastPathComponent.lowercased() })
+            let siblings = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+            for sibling in siblings where extensions.contains(sibling.pathExtension.lowercased()) &&
+                basenames.contains(sibling.deletingPathExtension().lastPathComponent.lowercased()) {
+                let standardized = sibling.standardizedFileURL
+                if !selected.contains(standardized),
+                   (try? sibling.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+                    omitted.insert(standardized)
+                }
             }
         }
         return omitted.sorted { $0.path < $1.path }

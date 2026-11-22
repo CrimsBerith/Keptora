@@ -325,14 +325,19 @@ struct MacArchiveView: View {
                             HStack {
                                 Image(systemName: "location.fill").foregroundStyle(KeptoraDesign.accent)
                                 Text(String(format: "%.5f, %.5f", location.latitude, location.longitude))
-                                if case .file(let url) = item.reference {
-                                    Button("Strip Location for Privacy") {
-                                        try? MetadataDoctorEngine.stripLocationData(from: url, destinationURL: url)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
+                            }
+                        }
+                        if case .file(let url) = item.reference,
+                           item.context?.location != nil || url.pathExtension.lowercased() == "mov" {
+                            Button("Strip Location for Privacy") {
+                                Task {
+                                    await archive.stripLocationForPrivacy(item)
+                                    inspected = archive.assets.first { $0.id == item.id }
                                 }
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(archive.busy || archive.loading || archive.analyzing)
                         }
                         if item.context?.captureDate == nil, let inferred = MetadataDoctorEngine.inferDateFromFilename(item.displayName) {
                             HStack {
@@ -755,7 +760,7 @@ struct MacArchiveView: View {
         GlassEffectContainer(spacing: 8) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
-                    TextField("Search photos, trips, albums, dates...", text: contextBinding(\.search)).textFieldStyle(.roundedBorder).focused($searchFocused).frame(minWidth: 120)
+                    TextField("Search photos, trips, albums, dates...", text: contextBinding(\.search)).textFieldStyle(.roundedBorder).focused($searchFocused).frame(minWidth: 120).accessibilityIdentifier("mac.gallery.search")
                     Menu("Filters") {
                         Picker("Media type", selection: contextBinding(\.media)) { Text("All").tag(0); Text("Photos").tag(1); Text("Videos").tag(2) }
                         Picker("Album", selection: contextBinding(\.albumID)) { Text("All Albums").tag(""); ForEach(archive.albums) { Text($0.title).tag($0.id) } }

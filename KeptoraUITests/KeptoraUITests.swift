@@ -228,7 +228,7 @@ final class KeptoraUITests: XCTestCase {
         let app = launchUnifiedMacFixture()
         let asset = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "mac.archive.asset.")).firstMatch
         XCTAssertTrue(asset.waitForExistence(timeout: 10)); asset.click()
-        let search = app.textFields["Search filenames"]
+        let search = app.textFields["mac.gallery.search"]
         // Search words avoid "i", which XCUITest types incorrectly on Turkish keyboard layouts.
         search.click(); search.typeText("absent")
         XCTAssertTrue(app.buttons["mac.archive.reviewSelection"].exists)

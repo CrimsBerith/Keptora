@@ -172,13 +172,14 @@ struct MobileSettingsView: View {
                     Button("Clear Cache", role: .destructive) {
                         Task {
                             await MediaFingerprintDiskCache.shared.clear()
+                            MobileThumbnailCache.shared.clear()
                             cacheClearedFeedback.toggle()
                             cacheCleared = true
                         }
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Your photos and decisions are not touched. The next scan will take longer because fingerprints are recomputed.")
+                    Text("Your photos and decisions are not touched. Thumbnails reload as needed, and the next scan may take longer while fingerprints are recomputed.")
                 }
                 .sensoryFeedback(.success, trigger: cacheClearedFeedback)
                 if cacheCleared {

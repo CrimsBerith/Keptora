@@ -104,6 +104,7 @@ public actor UniversalExactScanner {
         allowNetwork: Bool,
         fingerprintAllAssets: Bool = false,
         preloadedAssets: [UniversalMediaAsset]? = nil,
+        coarseHashes: [String: UInt64] = [:],
         resuming checkpoint: UniversalScanCheckpoint? = nil,
         control: LibraryAnalysisControl? = nil,
         checkpointInterval: Int = 100,
@@ -167,6 +168,10 @@ public actor UniversalExactScanner {
         var dimCounts: [String: Int] = [:]
         var dimHasUnknownByteCount: Set<String> = []
         var unknownDimensionKinds: Set<UniversalMediaKind> = []
+        var coarseCounts: [UInt64: Int] = [:]
+        for (_, ch) in coarseHashes where ch != 0 && ch != UInt64.max {
+            coarseCounts[ch, default: 0] += 1
+        }
         let kindCounts = Dictionary(grouping: assets, by: \.mediaKind).mapValues(\.count)
 
         for (index, asset) in assets.enumerated() {
@@ -198,6 +203,8 @@ public actor UniversalExactScanner {
                 } else {
                     sig = dimSig
                 }
+            } else if let cached = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.exact), cached.byteCount > 0 {
+                sig = "s:\(cached.byteCount)"
             } else {
                 sig = dimSig
             }
@@ -274,11 +281,24 @@ public actor UniversalExactScanner {
             } else if sig.hasPrefix("zero:") {
                 isCandidate = false
             } else if sig.hasPrefix("s:") {
-                isCandidate = (signatureCounts[sig] ?? 0) > 1 ||
-                              dimHasUnknownByteCount.contains(dimSig) ||
-                              (hasUnknownDim && !dimHasUnknownByteCount.isEmpty)
+                let sizeCount = signatureCounts[sig] ?? 0
+                if sizeCount > 1 {
+                    isCandidate = true
+                } else if dimHasUnknownByteCount.contains(dimSig) {
+                    if let ch = coarseHashes[asset.id], ch != 0, ch != UInt64.max {
+                        isCandidate = (coarseCounts[ch] ?? 0) > 1
+                    } else {
+                        isCandidate = true
+                    }
+                } else {
+                    isCandidate = hasUnknownDim && !dimHasUnknownByteCount.isEmpty
+                }
             } else {
-                isCandidate = (dimCounts[dimSig] ?? 0) > 1 || hasKindWithUnknownDims
+                if let ch = coarseHashes[asset.id], ch != 0, ch != UInt64.max {
+                    isCandidate = (coarseCounts[ch] ?? 0) > 1
+                } else {
+                    isCandidate = (dimCounts[dimSig] ?? 0) > 1 || hasKindWithUnknownDims
+                }
             }
 
             // Replay from prior checkpoint if valid and revision matches
@@ -351,11 +371,22 @@ enum StreamingSHA256 {
             defer { try? handle.close() }
             var hasher = SHA256()
             var bytes: Int64 = 0
-            while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
+            var finished = false
+            while !finished {
                 try Task.checkCancellation()
-                hasher.update(data: chunk)
-                bytes += Int64(chunk.count)
-                progress(bytes)
+                let didReadChunk: Bool = try autoreleasepool {
+                    guard let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty else {
+                        return false
+                    }
+                    hasher.update(data: chunk)
+                    bytes += Int64(chunk.count)
+                    return true
+                }
+                if didReadChunk {
+                    progress(bytes)
+                } else {
+                    finished = true
+                }
             }
             let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
             return UniversalExactFingerprint(digest: digest, byteCount: bytes)

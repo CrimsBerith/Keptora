@@ -17,12 +17,17 @@ if ! xcrun simctl list devices booted -j | python3 -c 'import json,sys; sys.exit
   xcrun simctl boot "$KEPTORA_SIMULATOR_ID"
 fi
 xcrun simctl bootstatus "$KEPTORA_SIMULATOR_ID" -b
-xcrun simctl addmedia "$KEPTORA_SIMULATOR_ID" \
-  AppStore/Generated/Keptora_Review_Corpus/Exact/Family_Original.jpg \
-  AppStore/Generated/Keptora_Review_Corpus/Exact/Family_Copy_1.jpg \
-  AppStore/Generated/Keptora_Review_Corpus/Exact/Family_Copy_2.jpg \
-  AppStore/Generated/Keptora_Review_Corpus/Exact/Beach_Original.jpg \
-  AppStore/Generated/Keptora_Review_Corpus/Exact/Beach_Copy.jpg
+if [[ -f AppStore/Generated/Keptora_Review_Corpus/Exact/Family_Original.jpg ]]; then
+  xcrun simctl addmedia "$KEPTORA_SIMULATOR_ID" \
+    AppStore/Generated/Keptora_Review_Corpus/Exact/Family_Original.jpg \
+    AppStore/Generated/Keptora_Review_Corpus/Exact/Family_Copy_1.jpg \
+    AppStore/Generated/Keptora_Review_Corpus/Exact/Family_Copy_2.jpg \
+    AppStore/Generated/Keptora_Review_Corpus/Exact/Beach_Original.jpg \
+    AppStore/Generated/Keptora_Review_Corpus/Exact/Beach_Copy.jpg
+else
+  swift Scripts/generate_ios_simulator_photos.swift
+  xcrun simctl addmedia "$KEPTORA_SIMULATOR_ID" /tmp/cullora_ios_photos/*.jpg
+fi
 xcodebuild -project Keptora.xcodeproj -scheme KeptoraiOS \
   -configuration "${KEPTORA_TEST_CONFIGURATION:-Debug}" \
   -destination "platform=iOS Simulator,id=$KEPTORA_SIMULATOR_ID" \

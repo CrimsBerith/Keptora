@@ -193,23 +193,26 @@ final class StoreEntitlementController: ObservableObject {
         }
     }
 
+    private static let verifiedTransactionIDKey = "keptora.pro.verifiedTransactionID"
+
     private func refreshEntitlement() async {
         var unlocked = false
-        var hasRevocation = false
+        var count = 0
         for await result in Transaction.currentEntitlements {
+            count += 1
             guard case .verified(let transaction) = result else { continue }
             guard transaction.productID == Self.lifetimeProductID else { continue }
-            if transaction.revocationDate != nil {
-                hasRevocation = true
-            } else {
+            if transaction.revocationDate == nil {
                 unlocked = true
+                defaults.set(String(transaction.id), forKey: Self.verifiedTransactionIDKey)
+            } else {
+                defaults.removeObject(forKey: Self.verifiedTransactionIDKey)
             }
         }
-        if hasRevocation {
-            isLifetimeUnlocked = false
-        } else if unlocked {
-            isLifetimeUnlocked = true
+        if !unlocked && count == 0 {
+            unlocked = defaults.string(forKey: Self.verifiedTransactionIDKey) != nil
         }
+        isLifetimeUnlocked = unlocked
     }
 
     private func verified<T>(_ result: VerificationResult<T>) throws -> T {

@@ -25,9 +25,14 @@ if [[ "$(uname -s)" == Darwin ]]; then
   done
 fi
 for validator in validate_project_references validate_photo_cleaner_assets \
-  validate_regenerated_visuals validate_mac_localization \
-  validate_app_store_metadata validate_universal_release; do
+  validate_mac_localization validate_app_store_metadata \
+  validate_universal_release verify_all_120_audit_invariants; do
   "$PYTHON" "Scripts/$validator.py"
 done
+if [[ ! -d AppStore/AppIcon/previous_icon_set && ! -d AppStore/Generated && ! -d AppStore/SourceAssets/2026-10 && ! -f AppStore/Keptora_App_Review_Corpus.zip ]]; then
+  echo 'Skipped regenerated visual acceptance; ignored local-only artwork and corpus are not present in this checkout.'
+else
+  "$PYTHON" Scripts/validate_regenerated_visuals.py
+fi
 swift test --package-path Packages/KeptoraCore
 echo 'Current package validation passed. Native UI, signed archives and device acceptance are separate gates.'

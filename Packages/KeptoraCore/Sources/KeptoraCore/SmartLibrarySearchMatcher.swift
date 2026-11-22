@@ -296,6 +296,11 @@ public struct SmartLibrarySearchMatcher: Sendable {
 
     /// Normalizes Turkish characters and uppercase letters to ASCII lowercase for reliable comparison.
     public static func normalize(_ text: String) -> String {
+        normalizeTurkishAware(text)
+    }
+
+    /// Turkish-locale aware character normalization and case folding.
+    public static func normalizeTurkishAware(_ text: String) -> String {
         text.replacingOccurrences(of: "İ", with: "i")
             .replacingOccurrences(of: "I", with: "i")
             .replacingOccurrences(of: "ı", with: "i")
@@ -309,7 +314,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
             .replacingOccurrences(of: "ö", with: "o")
             .replacingOccurrences(of: "Ç", with: "c")
             .replacingOccurrences(of: "ç", with: "c")
-            .lowercased()
+            .lowercased(with: Locale(identifier: "tr_TR"))
             .replacingOccurrences(of: "\u{0307}", with: "")
     }
 
@@ -319,6 +324,18 @@ public struct SmartLibrarySearchMatcher: Sendable {
         return normalized.split { $0.isWhitespace || $0 == "," || $0 == "." || $0 == "-" || $0 == "/" }
             .map(String.init)
             .filter { !$0.isEmpty }
+    }
+
+    private static func containsSearchToken(_ text: String, token: String) -> Bool {
+        let normalized = normalize(text)
+        guard token.count < 3 else { return normalized.contains(token) }
+        return normalized.split { !$0.isLetter && !$0.isNumber }.contains { String($0) == token }
+    }
+
+    private static func matchesKeyword(_ token: String, _ keyword: String) -> Bool {
+        if token.count < 3 { return token == keyword }
+        return token == keyword || token.hasPrefix(keyword) || keyword.hasPrefix(token) ||
+            token.contains(keyword) || keyword.contains(token)
     }
 
     /// Evaluates whether an asset matches the given search query.
@@ -340,14 +357,14 @@ public struct SmartLibrarySearchMatcher: Sendable {
 
     private static func tokenMatches(token: String, asset: UniversalMediaAsset, tags: [String]) -> Bool {
         // 1. Direct Display Name Match
-        if normalize(asset.displayName).contains(token) {
+        if containsSearchToken(asset.displayName, token: token) {
             return true
         }
 
         // 2. Album Name Match
         if let albums = asset.context?.albums {
             for album in albums {
-                if normalize(album.title).contains(token) {
+                if containsSearchToken(album.title, token: token) {
                     return true
                 }
             }
@@ -355,13 +372,13 @@ public struct SmartLibrarySearchMatcher: Sendable {
 
         // 3. File Path Match (for Folder / File Provider items)
         if case .file(let url) = asset.reference {
-            if normalize(url.path).contains(token) {
+            if containsSearchToken(url.path, token: token) {
                 return true
             }
         }
 
         // 4. Camera & Equipment Match
-        if let camera = asset.context?.camera, normalize(camera).contains(token) {
+        if let camera = asset.context?.camera, containsSearchToken(camera, token: token) {
             return true
         }
 
@@ -375,7 +392,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
             if token == "\(year)" {
                 return true
             }
-            if monthDictionary[month]?.contains(where: { $0.contains(token) || token.contains($0) }) == true {
+            if monthDictionary[month]?.contains(where: { matchesKeyword(token, $0) }) == true {
                 return true
             }
             if seasonMonths[token]?.contains(month) == true {
@@ -385,7 +402,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
                 return true
             }
         }
-        if let dateText = asset.context?.captureDateText, normalize(dateText).contains(token) {
+        if let dateText = asset.context?.captureDateText, containsSearchToken(dateText, token: token) {
             return true
         }
 
@@ -413,7 +430,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
         if let location = asset.context?.location {
             for dest in destinationAreas {
                 if dest.contains(lat: location.latitude, lon: location.longitude) {
-                    if dest.keywords.contains(where: { token == $0 || token.hasPrefix($0) || $0.hasPrefix(token) }) {
+                    if dest.keywords.contains(where: { matchesKeyword(token, $0) }) {
                         return true
                     }
                 }
@@ -421,7 +438,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
         }
 
         // 8. Semantic Trip & Travel ("gezi", "tatil", "seyahat", "travel", "trip")
-        if travelKeywords.contains(where: { token.hasPrefix($0) || $0.hasPrefix(token) }) {
+        if travelKeywords.contains(where: { matchesKeyword(token, $0) }) {
             // Check album titles for travel keywords or popular vacation destinations
             if let albums = asset.context?.albums {
                 for album in albums {
@@ -443,15 +460,18 @@ public struct SmartLibrarySearchMatcher: Sendable {
             }
             // Check if GPS coordinates fall in recognized travel destinations (Antalya, Bodrum, Rome, Paris, Cappadocia, etc.)
             if let location = asset.context?.location {
-                for dest in destinationAreas where dest.isTravelDestination {
-                    if dest.contains(lat: location.latitude, lon: location.longitude) {
+                let isNullIsland = abs(location.latitude) < 0.0001 && abs(location.longitude) < 0.0001
+                if !isNullIsland {
+                    for dest in destinationAreas where dest.isTravelDestination {
+                        if dest.contains(lat: location.latitude, lon: location.longitude) {
+                            return true
+                        }
+                    }
+                    // Photos taken outside Turkey (international travels) are trips
+                    let isInTurkey = location.latitude >= 35.8 && location.latitude <= 42.1 && location.longitude >= 25.6 && location.longitude <= 44.8
+                    if !isInTurkey {
                         return true
                     }
-                }
-                // Photos taken outside Turkey (international travels) are trips
-                let isInTurkey = location.latitude >= 35.8 && location.latitude <= 42.1 && location.longitude >= 25.6 && location.longitude <= 44.8
-                if !isInTurkey {
-                    return true
                 }
             }
             // Match vision tags
@@ -461,7 +481,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
         }
 
         // 8. Semantic Nature & Landscape
-        if natureKeywords.contains(where: { token.contains($0) || $0.contains(token) }) {
+        if natureKeywords.contains(where: { matchesKeyword(token, $0) }) {
             if let albums = asset.context?.albums, albums.contains(where: { album in
                 let norm = normalize(album.title)
                 return natureKeywords.contains(where: { norm.contains($0) })
@@ -474,7 +494,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
         }
 
         // 9. Semantic Animals & Pets
-        if petKeywords.contains(where: { token.contains($0) || $0.contains(token) }) {
+        if petKeywords.contains(where: { matchesKeyword(token, $0) }) {
             if let albums = asset.context?.albums, albums.contains(where: { album in
                 let norm = normalize(album.title)
                 return petKeywords.contains(where: { norm.contains($0) })
@@ -487,7 +507,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
         }
 
         // 10. Semantic Food & Drinks
-        if foodKeywords.contains(where: { token.contains($0) || $0.contains(token) }) {
+        if foodKeywords.contains(where: { matchesKeyword(token, $0) }) {
             if let albums = asset.context?.albums, albums.contains(where: { album in
                 let norm = normalize(album.title)
                 return foodKeywords.contains(where: { norm.contains($0) })
@@ -500,7 +520,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
         }
 
         // 11. Semantic City & Architecture
-        if cityKeywords.contains(where: { token.contains($0) || $0.contains(token) }) {
+        if cityKeywords.contains(where: { matchesKeyword(token, $0) }) {
             if let albums = asset.context?.albums, albums.contains(where: { album in
                 let norm = normalize(album.title)
                 return cityKeywords.contains(where: { norm.contains($0) })
@@ -513,7 +533,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
         }
 
         // 12. Semantic Documents & Receipts
-        if docKeywords.contains(where: { token.contains($0) || $0.contains(token) }) {
+        if docKeywords.contains(where: { matchesKeyword(token, $0) }) {
             if asset.context?.isScreenshot == true {
                 return true
             }
@@ -529,7 +549,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
         }
 
         // 13. Direct Vision Tags Match
-        if tags.contains(where: { normalize($0).contains(token) }) {
+        if tags.contains(where: { containsSearchToken($0, token: token) }) {
             return true
         }
 

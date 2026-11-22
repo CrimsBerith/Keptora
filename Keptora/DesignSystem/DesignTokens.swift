@@ -186,6 +186,7 @@ struct GlassEffectContainer<Content: View>: View {
 
 struct GlassEffectModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -228,8 +229,11 @@ struct GlassEffectModifier: ViewModifier {
         return content
             .glassEffect(glass, in: shape)
             .overlay {
-                if isSelected {
-                    shape.stroke((style.tintColor ?? KeptoraDesign.accent).opacity(0.78), lineWidth: 1.5)
+                if isSelected || colorSchemeContrast == .increased {
+                    let stroke = isSelected
+                        ? (style.tintColor ?? KeptoraDesign.accent).opacity(0.9)
+                        : Color.primary.opacity(0.7)
+                    shape.stroke(stroke, lineWidth: colorSchemeContrast == .increased ? 1.5 : 1.0)
                         .allowsHitTesting(false)
                 }
             }
@@ -333,12 +337,15 @@ struct GlassEffectModifier: ViewModifier {
     private func applyBorder<S: InsettableShape>(to shape: S) -> some View {
         shape.strokeBorder(
             borderShapeStyle,
-            lineWidth: isSelected ? 1.5 : 1.0
+            lineWidth: colorSchemeContrast == .increased ? 1.5 : (isSelected ? 1.5 : 1.0)
         )
         .allowsHitTesting(false)
     }
 
     private var borderShapeStyle: AnyShapeStyle {
+        if colorSchemeContrast == .increased {
+            return AnyShapeStyle(isSelected ? (style.tintColor ?? KeptoraDesign.accent) : Color.primary.opacity(0.7))
+        }
         if reduceTransparency {
             if isSelected {
                 return AnyShapeStyle(style.tintColor ?? KeptoraDesign.accent)

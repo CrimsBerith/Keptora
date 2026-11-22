@@ -11,8 +11,18 @@ public actor MediaWorkGate {
 
     public init(limit: Int) { self.limit = max(1, limit) }
 
+    public var currentLimit: Int {
+        let info = ProcessInfo.processInfo
+        if info.isLowPowerModeEnabled || info.thermalState == .critical {
+            return 1
+        } else if info.thermalState == .serious {
+            return max(1, limit / 2)
+        }
+        return limit
+    }
+
     private func acquire() async throws {
-        if active < limit { active += 1; return }
+        if active < currentLimit { active += 1; return }
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -34,6 +44,10 @@ public actor MediaWorkGate {
     }
 
     private func release() {
+        if active > currentLimit {
+            active -= 1
+            return
+        }
         while !waitOrder.isEmpty {
             let id = waitOrder.removeFirst()
             if let cont = waiting.removeValue(forKey: id) {

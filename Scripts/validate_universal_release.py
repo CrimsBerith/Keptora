@@ -41,6 +41,8 @@ need(ios_info.get("APP_LIFETIME_PRODUCT_ID") == product_id, "iPhone Product ID m
 
 for info, label in ((mac_info, "Mac"), (ios_info, "iPhone")):
     need(info.get("CFBundleDisplayName") in ("Keptora", "Keptora"), f"{label} visible name must be Keptora")
+    need(info.get("ITSAppUsesNonExemptEncryption") is False,
+         f"{label} export-compliance declaration must state that the app uses no non-exempt encryption")
     for key in ("APP_PRIVACY_POLICY_URL", "APP_SUPPORT_URL", "APP_MARKETING_URL"):
         value = str(info.get(key, ""))
         need(value.startswith("https://alfagolab.com/keptora"), f"{label} {key} is not configured")

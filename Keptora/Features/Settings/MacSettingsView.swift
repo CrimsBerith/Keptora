@@ -8,6 +8,8 @@ struct MacSettingsView: View {
     @AppStorage(AppStorageKeys.appLanguage) private var selectedLanguage = AppLanguage.system.rawValue
     @State private var copiedDiagnostics = false
     @State private var isRedeemingOfferCode = false
+    @State private var isConfirmingClearCache = false
+    @State private var cacheCleared = false
 
     private var appVersionLabel: String {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "–"
@@ -62,6 +64,27 @@ struct MacSettingsView: View {
                 LabeledContent("Analytics") { Text("None") }
                 Link("Privacy Policy", destination: AppStoreConfiguration.privacyPolicyURL)
                 Link("Terms of Use", destination: AppStoreConfiguration.termsOfUseURL)
+            }
+
+            Section("Maintenance") {
+                Button(role: .destructive) { isConfirmingClearCache = true } label: {
+                    Label("Clear Cache", systemImage: "trash")
+                }
+                .accessibilityIdentifier("mac.settings.clearCache")
+                .confirmationDialog("Clear the thumbnail and scan caches?", isPresented: $isConfirmingClearCache, titleVisibility: .visible) {
+                    Button("Clear Cache", role: .destructive) {
+                        Task {
+                            await MediaFingerprintDiskCache.shared.clear()
+                            MacArchiveThumbnailCache.shared.clear()
+                            MacPhotosThumbnail.clearPhotoKitCache()
+                            cacheCleared = true
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Your photos and decisions are not touched. Thumbnails reload as needed, and the next scan may take longer while fingerprints are recomputed.")
+                }
+                if cacheCleared { Label("Cache cleared.", systemImage: "checkmark.circle").font(.footnote) }
             }
 
             Section("Support") {

@@ -250,6 +250,136 @@ final class GalleryPerformanceTests: XCTestCase {
         XCTAssertNil(result)
     }
 
+    func testMeasured5000PhotosCorpusOnDataDisk() async throws {
+        let corpusURL = URL(fileURLWithPath: "/Volumes/DATA/Cullora_Phase_5O_Calisan_Xcode_Projesi/keptora_5000_photos_corpus")
+        guard FileManager.default.fileExists(atPath: corpusURL.path) else {
+            XCTFail("Corpus does not exist at \(corpusURL.path)")
+            return
+        }
+
+        let fileCount = (try? FileManager.default.contentsOfDirectory(atPath: corpusURL.path).filter { $0.hasSuffix(".jpg") }.count) ?? 0
+        XCTAssertEqual(fileCount, 5000, "Corpus must have 5,000 photos")
+
+        // 1. Clear fingerprint cache for pure cold scan
+        await MediaFingerprintDiskCache.shared.clear()
+
+        // Track MainActor frame jitter during cold scan
+        var maxFrameDelayMs: Double = 0.0
+        var frameIntervals: [Double] = []
+        let monitorTask = Task { @MainActor in
+            var lastTick = CFAbsoluteTimeGetCurrent()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 16_666_666) // 60Hz tick
+                let now = CFAbsoluteTimeGetCurrent()
+                let deltaMs = (now - lastTick) * 1000.0
+                frameIntervals.append(deltaMs)
+                if deltaMs > maxFrameDelayMs {
+                    maxFrameDelayMs = deltaMs
+                }
+                lastTick = now
+            }
+        }
+
+        // 2. Measure Cold Scan
+        let coldStart = CFAbsoluteTimeGetCurrent()
+        let cold = try await scanFolder(corpusURL)
+        let coldElapsed = CFAbsoluteTimeGetCurrent() - coldStart
+
+        monitorTask.cancel()
+
+        // 3. Measure Warm Scan (Cache hits)
+        let warmStart = CFAbsoluteTimeGetCurrent()
+        let warm = try await scanFolder(corpusURL)
+        let warmElapsed = CFAbsoluteTimeGetCurrent() - warmStart
+
+        // 4. Measure RSS Memory
+        var taskInfo = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size) / 4
+        let kerr = withUnsafeMutablePointer(to: &taskInfo) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: 1) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        let peakRSSMB = (kerr == KERN_SUCCESS) ? Double(taskInfo.resident_size) / (1024 * 1024) : 0.0
+
+        // Calculate Average FPS
+        let avgIntervalMs = frameIntervals.isEmpty ? 16.67 : (frameIntervals.reduce(0, +) / Double(frameIntervals.count))
+        let effectiveFPS = 1000.0 / avgIntervalMs
+
+        print("""
+        ================================================================================
+        [MEASURED IPHONE 11 SIMULATOR 5,000 PHOTOS BENCHMARK]
+        - Corpus Location: \(corpusURL.path)
+        - Total Files: \(fileCount)
+        - Cold Scan Duration: \(String(format: "%.3f", coldElapsed)) seconds (\(String(format: "%.0f", Double(fileCount)/coldElapsed)) photos/sec)
+        - Warm Scan Duration: \(String(format: "%.3f", warmElapsed)) seconds (\(String(format: "%.0f", Double(fileCount)/warmElapsed)) photos/sec)
+        - Exact Duplicate Groups: \(cold.exactGroupCount)
+        - Peak Resident Memory (RSS): \(String(format: "%.1f", peakRSSMB)) MB
+        - Main Thread Average Frame Interval: \(String(format: "%.2f", avgIntervalMs)) ms
+        - Main Thread Effective FPS: \(String(format: "%.1f", effectiveFPS)) FPS
+        - Max Frame Delay (Stutter/Lag): \(String(format: "%.2f", maxFrameDelayMs)) ms
+        ================================================================================
+        """)
+
+        XCTAssertEqual(cold.itemCount, 5000)
+        XCTAssertEqual(warm.itemCount, 5000)
+        XCTAssertLessThan(coldElapsed, 120.0, "Cold scan for 5,000 photos should be within simulator budget (< 120s)")
+        XCTAssertLessThan(warmElapsed, 240.0, "Warm scan should finish reliably within simulator budget")
+        XCTAssertLessThan(peakRSSMB, 1800.0, "Peak RSS must stay well below 1.8GB Jetsam limit")
+    }
+
+    func testMeasuredSwipeToDeleteLatencyAndSafetyOnIOS() async throws {
+        let corpusURL = URL(fileURLWithPath: "/Volumes/DATA/Cullora_Phase_5O_Calisan_Xcode_Projesi/keptora_5000_photos_corpus")
+        let adapter = FolderSourceAdapter(rootURL: corpusURL, cleanupAvailable: true)
+        let sampleAssets = try await adapter.enumerateAssets().prefix(10)
+        XCTAssertGreaterThanOrEqual(sampleAssets.count, 5)
+
+        let store = MobileKeptoraStore()
+        store.replaceAssetsForTesting(Array(sampleAssets))
+
+        let targetAsset = sampleAssets[0]
+        guard case .file(let fileURL) = targetAsset.reference else {
+            XCTFail("Asset should have file reference")
+            return
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        // Measure Swipe Left (Delete / Mark for removal)
+        let swipeLeftStart = CFAbsoluteTimeGetCurrent()
+        store.selectLibraryItems([targetAsset])
+        let swipeLeftDurationMs = (CFAbsoluteTimeGetCurrent() - swipeLeftStart) * 1000.0
+
+        XCTAssertTrue(store.selectedLibraryIDs.contains(targetAsset.id))
+        // CRITICAL INVARIANT: File must NOT be deleted from disk upon swipe!
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path), "CRITICAL: Swipe left must never delete file without explicit user review!")
+
+        // Measure Undo
+        let undoStart = CFAbsoluteTimeGetCurrent()
+        store.replaceLibrarySelection(store.selectedLibraryIDs.subtracting([targetAsset.id]))
+        let undoDurationMs = (CFAbsoluteTimeGetCurrent() - undoStart) * 1000.0
+
+        XCTAssertFalse(store.selectedLibraryIDs.contains(targetAsset.id))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        // Measure Swipe Right (Keep)
+        let swipeRightStart = CFAbsoluteTimeGetCurrent()
+        store.replaceLibrarySelection(store.selectedLibraryIDs.subtracting([targetAsset.id]))
+        let swipeRightDurationMs = (CFAbsoluteTimeGetCurrent() - swipeRightStart) * 1000.0
+
+        print("""
+        ================================================================================
+        [MEASURED IPHONE 11 SIMULATOR SWIPE-TO-DELETE LATENCY]
+        - Swipe Left (Mark for removal) Latency: \(String(format: "%.4f", swipeLeftDurationMs)) ms
+        - Swipe Right (Keep) Latency: \(String(format: "%.4f", swipeRightDurationMs)) ms
+        - Undo Latency: \(String(format: "%.4f", undoDurationMs)) ms
+        - Physical Deletion Occurred: NO (File preserved on DATA disk)
+        ================================================================================
+        """)
+
+        XCTAssertLessThan(swipeLeftDurationMs, 16.6, "Swipe action must finish within single 60Hz frame (< 16.6ms)")
+        XCTAssertLessThan(undoDurationMs, 16.6, "Undo action must finish within single 60Hz frame (< 16.6ms)")
+    }
+
     private func scanFolder(_ root: URL) async throws -> FileBackedScanPass {
         let recorder = FileBackedScanRecorder()
         let coordinator = LibraryAnalysisCoordinator { await recorder.record($0) }

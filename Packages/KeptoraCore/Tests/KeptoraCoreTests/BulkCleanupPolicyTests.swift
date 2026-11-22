@@ -119,6 +119,15 @@ final class BulkCleanupPolicyTests: XCTestCase {
         let groups = LibraryReviewGroup.combined(exact: [UniversalExactGroup(digest: "same", assets: [item("keeper"), ordinary, favorite], keeperID: "keeper")], similar: [])
         XCTAssertEqual(LibraryReviewDecisions().exactSuggestions(groups).map(\.id), ["album"])
     }
+    func testBurstSuggestionsExcludeKeeperAndProtectedAssets() {
+        let keeper = item("burst-keeper")
+        let copy = item("burst-copy")
+        let favorite = item("burst-favorite", favorite: true)
+        let burst = BurstSequenceGroup(id: "burst:1", assets: [keeper, copy, favorite], keeperID: keeper.id, timeSpanSeconds: 1)
+        let groups = LibraryReviewGroup.combined(exact: [], similar: [], bursts: [burst])
+
+        XCTAssertEqual(LibraryReviewDecisions().suggestedCandidates(groups).map(\.id), [copy.id])
+    }
     func testUserKeeperAndProtectionControlSuggestions() {
         let assets = [item("a"), item("b"), item("c")]
         let group = LibraryReviewGroup.combined(exact: [UniversalExactGroup(digest: "same", assets: assets, keeperID: "a")], similar: [])[0]

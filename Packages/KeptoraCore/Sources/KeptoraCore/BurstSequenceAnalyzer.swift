@@ -41,8 +41,16 @@ public enum BurstSequenceAnalyzer: Sendable {
         maximumInterval: TimeInterval = 2.5
     ) -> [BurstSequenceGroup] {
         let datedAssets = assets
-            .filter { $0.mediaKind == .image && $0.creationDate != nil }
-            .sorted { ($0.creationDate ?? .distantPast) < ($1.creationDate ?? .distantPast) }
+            .filter {
+                $0.mediaKind == .image && eventDate(for: $0) != nil &&
+                    ($0.context?.captureTimeIsReliable == true || $0.context?.burstID != nil)
+            }
+            .sorted {
+                if $0.sourceID != $1.sourceID { return $0.sourceID < $1.sourceID }
+                let lhsDate = eventDate(for: $0) ?? .distantPast
+                let rhsDate = eventDate(for: $1) ?? .distantPast
+                return lhsDate == rhsDate ? $0.id < $1.id : lhsDate < rhsDate
+            }
         
         guard datedAssets.count > 1 else { return [] }
         
@@ -53,9 +61,11 @@ public enum BurstSequenceAnalyzer: Sendable {
             let prev = datedAssets[i - 1]
             let curr = datedAssets[i]
             
-            let timeDiff = (curr.creationDate ?? .distantFuture).timeIntervalSince(prev.creationDate ?? .distantPast)
-            let clusterStart = currentCluster.first?.creationDate ?? prev.creationDate ?? .distantPast
-            let totalSpan = (curr.creationDate ?? .distantFuture).timeIntervalSince(clusterStart)
+            let previousDate = eventDate(for: prev) ?? .distantPast
+            let currentDate = eventDate(for: curr) ?? .distantFuture
+            let clusterStart = currentCluster.first.flatMap(eventDate(for:)) ?? previousDate
+            let timeDiff = currentDate.timeIntervalSince(previousDate)
+            let totalSpan = currentDate.timeIntervalSince(clusterStart)
             
             // Check if within rapid sequence window and same dimension aspect ratio
             let hasValidDimensions = prev.pixelWidth > 0 && prev.pixelHeight > 0 && curr.pixelWidth > 0 && curr.pixelHeight > 0
@@ -65,7 +75,8 @@ public enum BurstSequenceAnalyzer: Sendable {
                 return abs(aspectPrev - aspectCurr) < 0.05
             }()
             
-            if timeDiff <= maximumInterval && totalSpan <= 20.0 && currentCluster.count < 30 && sameAspect {
+            if prev.sourceID == curr.sourceID && timeDiff >= 0 && timeDiff <= maximumInterval &&
+                totalSpan <= 20.0 && currentCluster.count < 30 && sameAspect {
                 currentCluster.append(curr)
             } else {
                 if currentCluster.count >= 2 {
@@ -108,5 +119,12 @@ public enum BurstSequenceAnalyzer: Sendable {
                 timeSpanSeconds: span
             )
         }
+    }
+
+    private static func eventDate(for asset: UniversalMediaAsset) -> Date? {
+        if asset.context?.captureTimeIsReliable == true, let captureDate = asset.context?.captureDate {
+            return captureDate
+        }
+        return asset.creationDate
     }
 }

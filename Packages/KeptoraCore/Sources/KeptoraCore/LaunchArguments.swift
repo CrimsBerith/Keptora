@@ -28,4 +28,10 @@ public enum LaunchArguments {
         return false
         #endif
     }
+
+    public static var isUITestingEnabled: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        let env = ProcessInfo.processInfo.environment
+        return args.contains("-ui-testing") || env[uiTestingEnvironmentKey] == "1"
+    }
 }

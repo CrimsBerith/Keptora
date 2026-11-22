@@ -75,14 +75,15 @@ struct MainRootView: View {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
                     var isDir: ObjCBool = false
-                    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) {
+                        let targetFolder = isDir.boolValue ? url : url.deletingLastPathComponent()
                         Task { @MainActor in
-                            archive.connectFolder(url)
+                            archive.connectFolder(targetFolder)
                             navigation.selectedRoute = .archive
                         }
                     } else {
                         Task { @MainActor in
-                            archive.error = L10n.tr("Please drop a folder to scan, not an individual file.")
+                            archive.error = L10n.tr("Please drop a valid folder or file to scan.")
                         }
                     }
                 }

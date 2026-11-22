@@ -14,6 +14,8 @@ struct MobileAssetThumbnail: View {
     @State private var image: UIImage?
     @State private var didFinish = false
     @State private var needsDownload = false
+    @State private var retryAllowsNetwork = false
+    @State private var retryGeneration = 0
 
     var body: some View {
         ZStack {
@@ -34,8 +36,13 @@ struct MobileAssetThumbnail: View {
                         if !compact {
                             Text(unavailableLabel).font(.caption2).multilineTextAlignment(.center)
                             if showsRetryButton {
-                                Button { Task { didFinish = false; await load(); didFinish = true } } label: {
-                                    Text("Retry").font(.caption).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                Button {
+                                    if needsDownload { retryAllowsNetwork = true }
+                                    retryGeneration += 1
+                                    didFinish = false
+                                } label: {
+                                    Text(needsDownload ? "Download and Retry" : "Retry")
+                                        .font(.caption).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                                 }
                             }
                         }
@@ -71,7 +78,8 @@ struct MobileAssetThumbnail: View {
         return "\(asset.id)_\(stamp)_\(asset.fileRevision?.physicalIdentity ?? "")_\(asset.fileRevision?.changeToken ?? "")_\(Int(pixelSize))_\(contentMode == .fit ? "fit" : "fill")"
     }
 
-    private var requestKey: String { "\(cacheKey)_\(allowNetwork)" }
+    private var permitsNetwork: Bool { allowNetwork || retryAllowsNetwork }
+    private var requestKey: String { "\(cacheKey)_\(permitsNetwork)_\(retryGeneration)" }
 
     private func load() async {
         if let cached = MobileThumbnailCache.shared.image(forKey: cacheKey) {
@@ -82,7 +90,7 @@ struct MobileAssetThumbnail: View {
         var loadedImage: UIImage?
         switch asset.reference {
         case .file(let url):
-            do { try await FolderSourceAdapter(rootURL: url.deletingLastPathComponent(), cleanupAvailable: false).prepareForAccess(url, allowNetwork: allowNetwork) }
+            do { try await FolderSourceAdapter(rootURL: url.deletingLastPathComponent(), cleanupAvailable: false).prepareForAccess(url, allowNetwork: permitsNetwork) }
             catch UniversalScanError.networkRequired { needsDownload = true; return }
             catch { return }
             if asset.mediaKind == .video {
@@ -131,7 +139,7 @@ struct MobileAssetThumbnail: View {
                 photo = fetched
             }
             guard let photo else { return }
-            let request = PhotoImageRequest()
+            let request = PhotoImageRequest(manager: Self.cachingImageManager)
             let size = CGSize(width: pixelSize, height: pixelSize)
             // Cancelling the SwiftUI task (cell scrolled away) must also cancel the PhotoKit request,
             // otherwise fast scrolling queues up hundreds of decodes.
@@ -139,9 +147,9 @@ struct MobileAssetThumbnail: View {
                 await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
                     request.setContinuation(continuation)
                     let options = PHImageRequestOptions()
-                    options.deliveryMode = pixelSize <= 384 ? .fastFormat : .highQualityFormat
+                    options.deliveryMode = .highQualityFormat
                     options.resizeMode = .fast
-                    options.isNetworkAccessAllowed = allowNetwork
+                    options.isNetworkAccessAllowed = permitsNetwork
                     let targetMode: PHImageContentMode = (contentMode == .fit) ? .aspectFit : .aspectFill
                     let id = Self.cachingImageManager.requestImage(
                         for: photo,
@@ -154,7 +162,7 @@ struct MobileAssetThumbnail: View {
                         let isInCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
                         // If network access is disabled or asset is in iCloud, degraded image is the only locally available representation
                         let isFinalOrOnlyAvailable = !options.isNetworkAccessAllowed && isInCloud
-                        if degraded && img != nil && !failed && !isFinalOrOnlyAvailable && pixelSize > 384 { return }
+                        if degraded && img != nil && !failed && !isFinalOrOnlyAvailable { return }
                         request.resumeOnce { continuation.resume(returning: img) }
                     }
                     request.setID(id)
@@ -246,16 +254,21 @@ final class MobileThumbnailCache: @unchecked Sendable {
         let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? max(Int(image.size.width * image.scale * image.size.height * image.scale * 4), 1024)
         cache.setObject(image, forKey: key as NSString, cost: cost)
     }
+
+    func clear() { cache.removeAllObjects() }
 }
 
 /// Thread-safe holder so the cancellation handler can cancel the in-flight PhotoKit request and the
 /// completion handler can resume its continuation exactly once.
 private final class PhotoImageRequest: @unchecked Sendable {
     private let lock = NSLock()
+    private let manager: PHImageManager
     private var requestID = PHInvalidImageRequestID
     private var didResume = false
     private var wasCancelled = false
     private var continuation: CheckedContinuation<UIImage?, Never>?
+
+    init(manager: PHImageManager) { self.manager = manager }
 
     func setContinuation(_ continuation: CheckedContinuation<UIImage?, Never>) {
         lock.lock()
@@ -271,7 +284,7 @@ private final class PhotoImageRequest: @unchecked Sendable {
         requestID = id
         let cancelNow = wasCancelled
         lock.unlock()
-        if cancelNow { PHImageManager.default().cancelImageRequest(id) }
+        if cancelNow { manager.cancelImageRequest(id) }
     }
 
     func cancel() {
@@ -282,7 +295,7 @@ private final class PhotoImageRequest: @unchecked Sendable {
         didResume = true
         lock.unlock()
         if id != PHInvalidImageRequestID {
-            PHImageManager.default().cancelImageRequest(id)
+            manager.cancelImageRequest(id)
         }
         cont?.resume(returning: nil)
     }

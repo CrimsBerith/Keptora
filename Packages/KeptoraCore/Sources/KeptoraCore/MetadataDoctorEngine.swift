@@ -1,9 +1,69 @@
 @preconcurrency import ImageIO
+@preconcurrency import AVFoundation
 import CoreGraphics
 import Foundation
 
+private final class SendableAssetExportSession: @unchecked Sendable {
+    let value: AVAssetExportSession
+    init(_ value: AVAssetExportSession) { self.value = value }
+}
+
 /// Engine for repairing corrupted/missing metadata and stripping sensitive location tags for privacy.
 public enum MetadataDoctorEngine: Sendable {
+
+    /// Removes location metadata from an image and a same-name movie companion, when present.
+    /// The movie is staged and verified before replacing the original.
+    public static func stripLocationDataIncludingMovieCompanion(at imageURL: URL) async throws {
+        let fileManager = FileManager.default
+        let movieURLs = ["mov", "MOV"].map { imageURL.deletingPathExtension().appendingPathExtension($0) }
+        if let movieURL = movieURLs.first(where: { fileManager.fileExists(atPath: $0.path) }) {
+            try await stripQuickTimeLocation(at: movieURL)
+        }
+        try stripLocationData(from: imageURL, destinationURL: imageURL)
+    }
+
+    private static func stripQuickTimeLocation(at movieURL: URL) async throws {
+        let asset = AVURLAsset(url: movieURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+        let metadata = try await asset.load(.metadata)
+        let filtered = metadata.filter { item in
+            guard let identifier = item.identifier?.rawValue.lowercased() else { return true }
+            return !identifier.contains("location") && !identifier.contains("iso6709") && !identifier.contains("gps")
+        }
+        guard filtered.count != metadata.count else { return }
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+
+        let fileManager = FileManager.default
+        let attributes = try fileManager.attributesOfItem(atPath: movieURL.path)
+        let temporaryURL = movieURL.deletingLastPathComponent()
+            .appendingPathComponent(".keptora_location_\(UUID().uuidString).mov")
+        defer { try? fileManager.removeItem(at: temporaryURL) }
+        exporter.outputURL = temporaryURL
+        exporter.outputFileType = .mov
+        exporter.metadata = filtered
+        let exportSession = SendableAssetExportSession(exporter)
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            exporter.exportAsynchronously {
+                switch exportSession.value.status {
+                case .completed: continuation.resume()
+                case .cancelled: continuation.resume(throwing: CancellationError())
+                case .failed: continuation.resume(throwing: exportSession.value.error ?? CocoaError(.fileWriteUnknown))
+                default: continuation.resume(throwing: exportSession.value.error ?? CocoaError(.fileWriteUnknown))
+                }
+            }
+        }
+
+        guard fileManager.fileExists(atPath: temporaryURL.path) else { throw CocoaError(.fileWriteUnknown) }
+        var preserved: [FileAttributeKey: Any] = [:]
+        for key in [FileAttributeKey.creationDate, .modificationDate, .posixPermissions] {
+            if let value = attributes[key] { preserved[key] = value }
+        }
+        if !preserved.isEmpty { try fileManager.setAttributes(preserved, ofItemAtPath: temporaryURL.path) }
+        _ = try fileManager.replaceItemAt(movieURL, withItemAt: temporaryURL)
+        if !preserved.isEmpty { try fileManager.setAttributes(preserved, ofItemAtPath: movieURL.path) }
+    }
     
     /// Parses a filename to extract an inferred capture date if EXIF date is missing.
     /// Supports patterns like:

@@ -42,6 +42,11 @@ enum UniversalVideoFrameSampler {
 
 public actor VideoSimilarityAnalyzer {
     public private(set) var issues: [AnalysisIssue] = []
+    private struct CachedSample: Codable {
+        let duration: TimeInterval
+        let aspectRatio: Double
+        let archivedFeaturePrints: Data
+    }
     private struct Signature {
         let asset: UniversalMediaAsset
         let duration: TimeInterval
@@ -71,28 +76,33 @@ public actor VideoSimilarityAnalyzer {
             try Task.checkCancellation()
             if offset % 4 == 0 { await Task.yield() }
             progress(offset, candidates.count)
-            let sample: UniversalVideoSimilaritySample
-            do {
-                sample = try await provider.similarityVideoSample(
-                    for: asset,
-                    maximumPixelSize: 320,
-                    allowNetwork: allowNetwork
+            let signature: Signature
+            if let cached = await loadCachedSample(for: asset) {
+                signature = cached
+            } else {
+                let sample: UniversalVideoSimilaritySample
+                do {
+                    sample = try await provider.similarityVideoSample(
+                        for: asset,
+                        maximumPixelSize: 320,
+                        allowNetwork: allowNetwork
+                    )
+                } catch is CancellationError { throw CancellationError() }
+                catch {
+                    issues.append(.init(asset: asset, stage: .videos, error: error))
+                    continue
+                }
+                let features = sample.frames.compactMap(featurePrint)
+                guard !features.isEmpty else { issues.append(.init(assetID: asset.id, sourceID: asset.sourceID, stage: .videos, reason: .unreadable)); continue }
+                signature = Signature(
+                    asset: asset,
+                    duration: sample.duration,
+                    aspectRatio: Double(sample.pixelWidth) / Double(max(sample.pixelHeight, 1)),
+                    features: features
                 )
-            } catch is CancellationError { throw CancellationError() }
-            catch {
-                issues.append(.init(asset: asset, stage: .videos, error: error))
-                continue
+                await storeCachedSample(signature, for: asset)
             }
-            let features = sample.frames.compactMap(featurePrint)
-            guard !features.isEmpty else { issues.append(.init(assetID: asset.id, sourceID: asset.sourceID, stage: .videos, reason: .unreadable)); continue }
-            
-            let signature = Signature(
-                asset: asset,
-                duration: sample.duration,
-                aspectRatio: Double(sample.pixelWidth) / Double(max(sample.pixelHeight, 1)),
-                features: features
-            )
-            let bucket = durationBucket(sample.duration)
+            let bucket = durationBucket(signature.duration)
             let possible = Set((-1...1).flatMap { durationIndex[bucket + $0] ?? [] })
             var best: (index: Int, distance: Float)?
 
@@ -124,15 +134,44 @@ public actor VideoSimilarityAnalyzer {
         }
 
         progress(candidates.count, candidates.count)
-        return clusters.enumerated().compactMap { index, cluster in
+        return clusters.compactMap { cluster in
             guard cluster.members.count > 1 else { return nil }
+            let memberKey = cluster.members.map(\.id).sorted().map { "\($0.utf8.count):\($0)" }.joined()
             return UniversalSimilarityGroup(
-                id: "similar-video:\(index):\(cluster.members.first?.id ?? "")",
+                id: "similar-video:\(StableDigest.fnv1a64(memberKey))",
                 assets: cluster.members,
                 maximumDistance: cluster.maximumDistance,
                 mediaKind: .video
             )
         }
+    }
+
+    private func loadCachedSample(for asset: UniversalMediaAsset) async -> Signature? {
+        guard let entry = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.video),
+              let data = entry.featurePrintData,
+              let sample = try? PropertyListDecoder().decode(CachedSample.self, from: data),
+              let prints = try? NSKeyedUnarchiver.unarchivedObject(
+                ofClasses: [NSArray.self, VNFeaturePrintObservation.self],
+                from: sample.archivedFeaturePrints
+              ) as? [VNFeaturePrintObservation],
+              !prints.isEmpty else { return nil }
+        return Signature(asset: asset, duration: sample.duration,
+                         aspectRatio: sample.aspectRatio,
+                         features: prints)
+    }
+
+    private func storeCachedSample(_ signature: Signature, for asset: UniversalMediaAsset) async {
+        guard let archived = try? NSKeyedArchiver.archivedData(withRootObject: signature.features, requiringSecureCoding: true),
+              let payload = try? PropertyListEncoder().encode(CachedSample(
+                duration: signature.duration,
+                aspectRatio: signature.aspectRatio,
+                archivedFeaturePrints: archived
+              )) else { return }
+        await MediaFingerprintDiskCache.shared.store(
+            asset: asset,
+            algorithm: MediaAnalysisVersion.video,
+            entry: .init(assetID: asset.id, digest: "video-featureprints-v1", byteCount: Int64(payload.count), featurePrintData: payload)
+        )
     }
 
     private func featurePrint(_ image: CGImage) -> VNFeaturePrintObservation? {

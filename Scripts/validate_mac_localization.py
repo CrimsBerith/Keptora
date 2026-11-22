@@ -15,6 +15,11 @@ keys = set()
 for path in paths:
     for pattern in patterns:
         keys.update(re.findall(pattern, path.read_text()))
+ios_paths = list((root / "KeptoraiOS").rglob("*.swift"))
+ios_patterns = [r'(?:L10n\.tr|L10n\.format|ReviewText\.tr|ReviewText\.format)\("([^"\n]*)"']
+for path in ios_paths:
+    for pattern in ios_patterns:
+        keys.update(re.findall(pattern, path.read_text()))
 for name in ("FolderQuarantineExecutor.swift", "PhotoLibrarySourceAdapter.swift"):
     path = root / "Packages/KeptoraCore/Sources/KeptoraCore" / name
     keys.update(re.findall(r'cleanupNotPermitted\("([^"\n]*)"\)', path.read_text()))
@@ -45,4 +50,4 @@ for key in sorted(keys):
             missing.append(f"{language}: {key}")
 if missing:
     raise SystemExit("Incomplete fixed-string translations:\n" + "\n".join(missing))
-print(f"PASS: {len(keys)} fixed and mapped Mac UI/error keys checked in EN/TR/FR/DE")
+print(f"PASS: {len(keys)} fixed and mapped Mac & iOS UI/error keys checked in EN/TR/FR/DE")

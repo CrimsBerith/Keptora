@@ -271,26 +271,47 @@ public actor VisualSimilarityAnalyzer {
     private func coarseHash(for image: CGImage) throws -> UInt64 {
         let width = 9
         let height = 8
-        var pixels = [UInt8](repeating: 0, count: width * height)
-        guard let context = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width,
-            space: CGColorSpaceCreateDeviceGray(),
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else { throw UniversalScanError.inaccessibleAsset("image preview") }
-        context.interpolationQuality = .low
+        var rgbaPixels = [UInt8](repeating: 0, count: width * height * 4)
+        guard let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                  data: &rgbaPixels,
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bytesPerRow: width * 4,
+                  space: srgbSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { throw UniversalScanError.inaccessibleAsset("image preview") }
+        context.interpolationQuality = .medium
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        var luma = [Int](repeating: 0, count: width * height)
+        var minLuma = 255
+        var maxLuma = 0
+        for i in 0..<(width * height) {
+            let offset = i * 4
+            let r = Int(rgbaPixels[offset])
+            let g = Int(rgbaPixels[offset + 1])
+            let b = Int(rgbaPixels[offset + 2])
+            // ITU-R BT.709 luminance: Y = 0.2126 R + 0.7152 G + 0.0722 B
+            let y = (2126 * r + 7152 * g + 722 * b) / 10000
+            luma[i] = y
+            if y < minLuma { minLuma = y }
+            if y > maxLuma { maxLuma = y }
+        }
+
+        // Degenerate solid flat color images
+        guard (maxLuma - minLuma) >= 4 else { return 0 }
+
         var hash: UInt64 = 0
         for row in 0..<height {
+            let rowOffset = row * width
             for column in 0..<(width - 1) {
                 hash <<= 1
-                if pixels[row * width + column] > pixels[row * width + column + 1] { hash |= 1 }
+                if luma[rowOffset + column] > luma[rowOffset + column + 1] { hash |= 1 }
             }
         }
-        return hash
+        return (hash == UInt64.max) ? 0 : hash
     }
 
     private func nearbyLocationKeys(_ location: MediaLocation?) -> [String] {

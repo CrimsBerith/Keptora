@@ -44,8 +44,13 @@ jobs:
       - name: Reviewed artwork and corpus integrity
         run: |
           python3 Scripts/validate_photo_cleaner_assets.py
-          python3 Scripts/validate_regenerated_visuals.py
+          if [[ ! -d AppStore/AppIcon/previous_icon_set && ! -d AppStore/Generated && ! -d AppStore/SourceAssets/2026-10 && ! -f AppStore/Keptora_App_Review_Corpus.zip ]]; then
+            echo '::notice::Skipped regenerated visual acceptance; ignored local-only artwork and corpus are not present in this checkout.'
+          else
+            python3 Scripts/validate_regenerated_visuals.py
+          fi
           python3 Scripts/validate_mac_localization.py
+          python3 Scripts/verify_all_120_audit_invariants.py
   native-mac:
     runs-on: macos-26
     timeout-minutes: 45
@@ -57,6 +62,9 @@ jobs:
         run: |
           python3 Scripts/validate_project_references.py
           python3 Scripts/validate_photo_cleaner_assets.py
+          python3 Scripts/validate_app_store_metadata.py
+          python3 Scripts/validate_universal_release.py
+          python3 Scripts/verify_all_120_audit_invariants.py
       - name: macOS build and unit tests
         timeout-minutes: 10
         run: |
