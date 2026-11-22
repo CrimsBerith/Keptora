@@ -265,10 +265,10 @@ struct MainRootView: View {
             let count = archive.gallery.findingCounts[.bursts] ?? 0
             return count > 0 ? count : nil
         case .screenshots:
-            let count = archive.scopedAssets.filter { $0.context?.isScreenshot == true }.count
+            let count = archive.gallery.screenshotCount
             return count > 0 ? count : nil
         case .videos:
-            let count = archive.scopedAssets.filter { $0.mediaKind == .video }.count
+            let count = archive.gallery.videoCount
             return count > 0 ? count : nil
         case .review:
             let count = archive.gallery.findingCounts[.review] ?? 0

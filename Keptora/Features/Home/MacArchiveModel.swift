@@ -625,7 +625,7 @@ final class MacArchiveModel: ObservableObject {
         for (previousID, bookmark) in saved {
             do {
                 var stale = false
-                let url = try URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale)
+                let url = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutImplicitStartAccessing], relativeTo: nil, bookmarkDataIsStale: &stale)
                 try addFolder(url)
                 let newID = "folder:" + LibraryFileIdentity.key(for: url)
                 if previousID != newID {

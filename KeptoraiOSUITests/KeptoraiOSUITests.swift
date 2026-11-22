@@ -970,7 +970,9 @@ final class KeptoraiOSUITests: XCTestCase {
         let shot = app.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-        let dir = URL(fileURLWithPath: "/Users/khankartal/Library/Developer/Xcode/CodingAssistant/antigravity/antigravity-acp/brain/40b4bac7-1792-4720-ab76-862893fd74e2")
+        let dir = ProcessInfo.processInfo.environment["KEPTORA_SCREENSHOT_DIR"].map(URL.init(fileURLWithPath:))
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("KeptoraScreenshots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? shot.pngRepresentation.write(to: dir.appendingPathComponent("\(name).png"))
     }
 

@@ -244,12 +244,12 @@ struct MacArchiveView: View {
                 ScrollView { catalogueContent }.coordinateSpace(name: "mac-gallery")
                     .background(GeometryReader { geometry in
                         Color.clear.onAppear { galleryColumns = max(1, Int((geometry.size.width - 28) / 172)) }
-                            .onChange(of: geometry.size.width) { _, width in galleryColumns = max(1, Int((width - 28) / 172)) }
+                            .keptoraOnChange(of: geometry.size.width) { width in galleryColumns = max(1, Int((width - 28) / 172)) }
                     })
                     .onAppear { restorePosition(proxy) }
-                    .onChange(of: archive.loading) { _, loading in if !loading { restorePosition(proxy) } }
-                    .onChange(of: archive.assets.count) { restorePosition(proxy) }
-                    .onChange(of: keyboardFocus) { _, id in archive.recordFocus(id); if let id { proxy.scrollTo(id, anchor: .center) } }
+                    .keptoraOnChange(of: archive.loading) { loading in if !loading { restorePosition(proxy) } }
+                    .keptoraOnChange(of: archive.assets.count) { restorePosition(proxy) }
+                    .keptoraOnChange(of: keyboardFocus) { id in archive.recordFocus(id); if let id { proxy.scrollTo(id, anchor: .center) } }
             }
             if !archive.selection.isEmpty || archive.canUndoSelection || archive.canRedoSelection {
                 VStack(alignment: .leading, spacing: 12) {
@@ -362,12 +362,12 @@ struct MacArchiveView: View {
             SideBySideCompareView(group: group, isPresented: $comparingGroup)
                 .environmentObject(archive)
         }
-        .onChange(of: inspected?.id) { previewNetwork = false }
+        .keptoraOnChange(of: inspected?.id) { previewNetwork = false }
         .sheet(isPresented: $showAccessGuide) { MacSourceSetupView().environmentObject(archive) }
         .confirmationDialog("Download cloud originals?", isPresented: $cloudScan) {
             Button("Download and Scan") { archive.analyze(allowNetwork: true) }
         } message: { Text("This may use network data and device storage. You can cancel the scan at any time.") }
-        .onChange(of: archive.scanSourceSelection) { finding = .all; albumID = ""; media = 0; search = "" }
+        .keptoraOnChange(of: archive.scanSourceSelection) { finding = .all; albumID = ""; media = 0; search = "" }
     }
     private var fixedControls: some View {
         VStack(spacing: 0) {
@@ -779,7 +779,7 @@ struct MacArchiveView: View {
                     Text(L10n.plural("In this list: %lld items", visible.count))
                         .font(.subheadline.weight(.semibold))
                         .contentTransition(.numericText())
-                        .animation(.snappy, value: visible.count)
+                        .animation(KeptoraDesign.animFast, value: visible.count)
                         .accessibilityIdentifier("mac.archive.visibleCount")
                     Spacer(minLength: 8)
                     // Only for a narrowed list; in finding views it would also select the photos suggested to keep.
@@ -988,7 +988,7 @@ struct MacManualSelectionSheet: View {
             .padding(.bottom, 24)
         }
         .frame(minWidth: 480, idealWidth: 650, minHeight: 480, idealHeight: 650).interactiveDismissDisabled(archive.busy)
-        .onChange(of: reviewedItems) { leaveLinkedFiles = false }
+        .keptoraOnChange(of: reviewedItems) { leaveLinkedFiles = false }
         .onAppear { if !captured { review = FrozenSelectionReview(archive.selected); captured = true } }
         .onAppear { archive.presentationOwner = .review }
         .onDisappear { archive.closePresentation() }

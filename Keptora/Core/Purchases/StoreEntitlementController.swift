@@ -42,9 +42,8 @@ final class StoreEntitlementController: ObservableObject {
                     }
                     await transaction.finish()
                     await self.refreshEntitlement()
-                case .unverified(let transaction, let error):
+                case .unverified(_, let error):
                     self.statusMessage = L10n.format("Unverified transaction: %@", error.localizedDescription)
-                    await transaction.finish()
                 }
             }
         }
@@ -143,7 +142,9 @@ final class StoreEntitlementController: ObservableObject {
                 }
                 await transaction.finish()
                 await refreshEntitlement()
-                statusMessage = L10n.tr("Keptora Pro is unlocked on this Apple Account.")
+                statusMessage = isLifetimeUnlocked
+                    ? L10n.tr("Keptora Pro is unlocked on this Apple Account.")
+                    : L10n.tr("The App Store transaction could not be verified.")
             case .pending:
                 statusMessage = L10n.tr("Purchase is pending approval.")
             case .userCancelled:
@@ -193,24 +194,14 @@ final class StoreEntitlementController: ObservableObject {
         }
     }
 
-    private static let verifiedTransactionIDKey = "keptora.pro.verifiedTransactionID"
-
     private func refreshEntitlement() async {
         var unlocked = false
-        var count = 0
         for await result in Transaction.currentEntitlements {
-            count += 1
             guard case .verified(let transaction) = result else { continue }
             guard transaction.productID == Self.lifetimeProductID else { continue }
             if transaction.revocationDate == nil {
                 unlocked = true
-                defaults.set(String(transaction.id), forKey: Self.verifiedTransactionIDKey)
-            } else {
-                defaults.removeObject(forKey: Self.verifiedTransactionIDKey)
             }
-        }
-        if !unlocked && count == 0 {
-            unlocked = defaults.string(forKey: Self.verifiedTransactionIDKey) != nil
         }
         isLifetimeUnlocked = unlocked
     }

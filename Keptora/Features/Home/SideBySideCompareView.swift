@@ -12,6 +12,7 @@ struct SideBySideCompareView: View {
     @State private var focusedPane: Pane = .right
     @State private var zoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
+    @State private var committedPanOffset: CGSize = .zero
     @State private var isSynchronizedZoom: Bool = true
 
     enum Pane {
@@ -86,12 +87,13 @@ struct SideBySideCompareView: View {
             HStack(spacing: 6) {
                 Button {
                     zoomScale = max(1.0, zoomScale - 0.5)
-                    if zoomScale == 1.0 { panOffset = .zero }
+                    if zoomScale == 1.0 { panOffset = .zero; committedPanOffset = .zero }
                 } label: {
                     Image(systemName: "minus.magnifyingglass")
                 }
                 .disabled(zoomScale <= 1.0)
                 .help("Zoom Out")
+                .accessibilityLabel("Zoom Out")
 
                 Text(String(format: "%.1f×", zoomScale))
                     .font(.caption.monospacedDigit())
@@ -104,17 +106,20 @@ struct SideBySideCompareView: View {
                 }
                 .disabled(zoomScale >= 5.0)
                 .help("Zoom In")
+                .accessibilityLabel("Zoom In")
 
                 if zoomScale > 1.0 {
                     Button {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                             zoomScale = 1.0
                             panOffset = .zero
+                            committedPanOffset = .zero
                         }
                     } label: {
                         Text(verbatim: "1×")
                     }
                     .help("Reset Zoom")
+                    .accessibilityLabel("Reset Zoom")
                 }
             }
             .controlSize(.small)
@@ -218,7 +223,19 @@ struct SideBySideCompareView: View {
                         DragGesture()
                             .onChanged { value in
                                 if isSynchronizedZoom && zoomScale > 1.0 {
-                                    panOffset = value.translation
+                                    panOffset = CGSize(
+                                        width: committedPanOffset.width + value.translation.width,
+                                        height: committedPanOffset.height + value.translation.height
+                                    )
+                                }
+                            }
+                            .onEnded { value in
+                                if isSynchronizedZoom && zoomScale > 1.0 {
+                                    committedPanOffset = CGSize(
+                                        width: committedPanOffset.width + value.translation.width,
+                                        height: committedPanOffset.height + value.translation.height
+                                    )
+                                    panOffset = committedPanOffset
                                 }
                             }
                     )

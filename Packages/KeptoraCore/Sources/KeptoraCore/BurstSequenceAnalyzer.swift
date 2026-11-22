@@ -91,24 +91,10 @@ public enum BurstSequenceAnalyzer: Sendable {
         }
         
         return clusters.map { cluster in
-            let sortedMembers = cluster.sorted { lhs, rhs in
-                let lhsScore = UniversalKeeperPolicy.qualityScore(for: lhs)
-                let rhsScore = UniversalKeeperPolicy.qualityScore(for: rhs)
-                if lhsScore != rhsScore { return lhsScore > rhsScore }
-                
-                let lhsPixels = lhs.pixelWidth * lhs.pixelHeight
-                let rhsPixels = rhs.pixelWidth * rhs.pixelHeight
-                if lhsPixels != rhsPixels { return lhsPixels > rhsPixels }
-                
-                let lhsBytes = lhs.byteCount ?? 0
-                let rhsBytes = rhs.byteCount ?? 0
-                if lhsBytes != rhsBytes { return lhsBytes > rhsBytes }
-                
-                return UniversalKeeperPolicy.prefersAsKeeper(lhs, rhs)
-            }
+            let sortedMembers = cluster.sorted(by: UniversalKeeperPolicy.prefersAsKeeper)
             
-            let startTime = cluster.first?.creationDate ?? Date()
-            let endTime = cluster.last?.creationDate ?? Date()
+            let startTime = cluster.first.flatMap(eventDate(for:)) ?? Date()
+            let endTime = cluster.last.flatMap(eventDate(for:)) ?? startTime
             let span = max(0.1, endTime.timeIntervalSince(startTime))
             let stableDigest = StableDigest.fnv1a64(cluster.map(\.id).sorted().joined(separator: "|"))
             

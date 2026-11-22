@@ -299,9 +299,12 @@ public struct SmartLibrarySearchMatcher: Sendable {
         normalizeTurkishAware(text)
     }
 
-    /// Turkish-locale aware character normalization and case folding.
+    private static let turkishLocale = Locale(identifier: "tr_TR")
+
+    /// Turkish-locale aware character normalization and case folding (NFC + NFD safe).
     public static func normalizeTurkishAware(_ text: String) -> String {
-        text.replacingOccurrences(of: "İ", with: "i")
+        text.precomposedStringWithCanonicalMapping
+            .replacingOccurrences(of: "İ", with: "i")
             .replacingOccurrences(of: "I", with: "i")
             .replacingOccurrences(of: "ı", with: "i")
             .replacingOccurrences(of: "Ğ", with: "g")
@@ -314,7 +317,8 @@ public struct SmartLibrarySearchMatcher: Sendable {
             .replacingOccurrences(of: "ö", with: "o")
             .replacingOccurrences(of: "Ç", with: "c")
             .replacingOccurrences(of: "ç", with: "c")
-            .lowercased(with: Locale(identifier: "tr_TR"))
+            .lowercased(with: turkishLocale)
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: turkishLocale)
             .replacingOccurrences(of: "\u{0307}", with: "")
     }
 
@@ -333,29 +337,36 @@ public struct SmartLibrarySearchMatcher: Sendable {
     }
 
     private static func matchesKeyword(_ token: String, _ keyword: String) -> Bool {
-        if token.count < 3 { return token == keyword }
-        return token == keyword || token.hasPrefix(keyword) || keyword.hasPrefix(token) ||
-            token.contains(keyword) || keyword.contains(token)
+        if token == keyword { return true }
+        guard token.count >= 4, keyword.count >= 4 else { return false }
+        return keyword.hasPrefix(token) || token.hasPrefix(keyword)
     }
 
     /// Evaluates whether an asset matches the given search query.
     public static func matches(asset: UniversalMediaAsset, query: String, tags: [String] = []) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
+        let normalizedQuery = normalize(trimmed)
+        if normalizedQuery == "ekran goruntusu" || normalizedQuery == "ekran resmi" {
+            return asset.context?.isScreenshot == true
+        }
+        if normalizedQuery == "live photo" || normalizedQuery == "canli fotograf" {
+            return asset.context?.isLivePhoto == true
+        }
 
         let tokens = tokenize(trimmed)
         guard !tokens.isEmpty else { return true }
 
         // All tokens must match (AND logic)
         for token in tokens {
-            if !tokenMatches(token: token, asset: asset, tags: tags) {
+            if !tokenMatches(token: token, asset: asset, tags: tags, tokenCount: tokens.count) {
                 return false
             }
         }
         return true
     }
 
-    private static func tokenMatches(token: String, asset: UniversalMediaAsset, tags: [String]) -> Bool {
+    private static func tokenMatches(token: String, asset: UniversalMediaAsset, tags: [String], tokenCount: Int = 1) -> Bool {
         // 1. Direct Display Name Match
         if containsSearchToken(asset.displayName, token: token) {
             return true
@@ -398,7 +409,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
             if seasonMonths[token]?.contains(month) == true {
                 return true
             }
-            if token == "\(day)" {
+            if token == "\(day)", tokenCount == 1 {
                 return true
             }
         }
@@ -416,10 +427,10 @@ public struct SmartLibrarySearchMatcher: Sendable {
         if token == "fotograf" || token == "photo" || token == "image" || token == "resim" {
             if asset.mediaKind == .image { return true }
         }
-        if token == "screenshot" || token == "ekran goruntusu" || token == "ekran resmi" || token == "ss" {
+        if token == "screenshot" || token == "ss" {
             if asset.context?.isScreenshot == true { return true }
         }
-        if token == "canli" || token == "live" || token == "live photo" {
+        if token == "canli" || token == "live" {
             if asset.context?.isLivePhoto == true { return true }
         }
         if token == "seri" || token == "burst" {

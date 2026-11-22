@@ -70,26 +70,39 @@ public enum PhysicalArchiveExporter: Sendable {
             
             guard case .file(let sourceURL) = asset.reference else {
                 processed += 1
+                if processed % 5 == 0 || processed == total {
+                    progress(PhysicalExportProgress(
+                        processedCount: processed,
+                        totalCount: total,
+                        bytesTransferred: totalBytes,
+                        currentFilename: asset.displayName,
+                        isCancelled: false
+                    ))
+                }
                 continue
             }
             
             // Build subpath
-            let date = asset.creationDate ?? Date()
-            let yearStr = yearFormatter.string(from: date)
-            let monthStr = monthFormatter.string(from: date)
-            
+            let resolvedDate = asset.context?.captureDate ?? asset.creationDate ?? asset.modificationDate
             let targetSubdir: URL
             switch config.structure {
             case .yearAndMonth:
-                targetSubdir = config.destinationURL.appendingPathComponent(yearStr).appendingPathComponent(monthStr)
+                if let resolvedDate {
+                    targetSubdir = config.destinationURL
+                        .appendingPathComponent(yearFormatter.string(from: resolvedDate))
+                        .appendingPathComponent(monthFormatter.string(from: resolvedDate))
+                } else {
+                    targetSubdir = config.destinationURL.appendingPathComponent("Unknown Date")
+                }
             }
             
             try fileManager.createDirectory(at: targetSubdir, withIntermediateDirectories: true)
             var targetFile = targetSubdir.appendingPathComponent(sourceURL.lastPathComponent)
             
-            if pathExistsIncludingDanglingSymlink(targetFile) && config.skipDuplicates {
+            if pathExistsIncludingDanglingSymlink(targetFile) {
                 var isExactDuplicate = false
-                if let srcAttr = try? fileManager.attributesOfItem(atPath: sourceURL.path),
+                if config.skipDuplicates,
+                   let srcAttr = try? fileManager.attributesOfItem(atPath: sourceURL.path),
                    let dstAttr = try? fileManager.attributesOfItem(atPath: targetFile.path) {
                     let srcSize = srcAttr[.size] as? Int64 ?? (srcAttr[.size] as? NSNumber)?.int64Value ?? -1
                     let dstSize = dstAttr[.size] as? Int64 ?? (dstAttr[.size] as? NSNumber)?.int64Value ?? -2
@@ -115,7 +128,7 @@ public enum PhysicalArchiveExporter: Sendable {
                     }
                     continue
                 } else {
-                    // Different file with same name: generate unique destination name to avoid collision
+                    // Different file or skipDuplicates disabled: generate unique destination name to avoid collision
                     let baseName = sourceURL.deletingPathExtension().lastPathComponent
                     let ext = sourceURL.pathExtension
                     var counter = 1

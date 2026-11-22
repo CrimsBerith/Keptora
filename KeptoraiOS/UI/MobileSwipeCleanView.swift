@@ -12,6 +12,7 @@ import KeptoraCore
 public struct MobileSwipeCleanView: View {
     @EnvironmentObject private var store: MobileKeptoraStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
 
     let assets: [UniversalMediaAsset]
@@ -159,8 +160,8 @@ public struct MobileSwipeCleanView: View {
                 Spacer()
 
                 if isProcessingSwipe {
-                    ProgressView("Removing…")
-                        .font(.caption)
+                    ProgressView()
+                        .scaleEffect(0.8)
                 }
 
                 if selectedInDeckCount > 0 {
@@ -174,8 +175,8 @@ public struct MobileSwipeCleanView: View {
 
             // Card Stack
             GeometryReader { geo in
-                let cardWidth = min(geo.size.width - 32, 420)
-                let cardHeight = min(geo.size.height - 20, 560)
+                let cardWidth = max(1, min(geo.size.width - 32, 420))
+                let cardHeight = max(1, min(geo.size.height - 20, 560))
 
                 ZStack {
                     // Background placeholder card (next card)
@@ -195,9 +196,12 @@ public struct MobileSwipeCleanView: View {
                             .id(current.id)
                             .frame(width: cardWidth, height: cardHeight)
                             .offset(dragOffset)
-                            .rotationEffect(.degrees(dragRotation))
+                            .rotationEffect(.degrees(reduceMotion ? 0 : dragRotation))
                             .gesture(dragGesture(cardWidth: cardWidth))
                             .allowsHitTesting(!isProcessingSwipe)
+                            .accessibilityAction(named: Text("Mark for removal")) { swipeAction(.delete) }
+                            .accessibilityAction(named: Text("Keep")) { swipeAction(.keep) }
+                            .accessibilityAction(named: Text("Skip")) { swipeAction(.skip) }
                     }
 
                     ForEach(prefetchedAssets) { asset in

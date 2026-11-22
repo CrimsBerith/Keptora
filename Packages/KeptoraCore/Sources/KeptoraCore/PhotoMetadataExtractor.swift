@@ -18,11 +18,10 @@ private enum DateParsingCache {
     static func parse(dateString: String, offset: String?) -> Date? {
         lock.lock()
         defer { lock.unlock() }
-        if let offset {
-            return offsetFormatter.date(from: dateString + offset)
-        } else {
-            return standardFormatter.date(from: dateString)
+        if let offset, let parsed = offsetFormatter.date(from: dateString + offset) {
+            return parsed
         }
+        return standardFormatter.date(from: dateString)
     }
 }
 
@@ -105,10 +104,11 @@ public struct DetailedPhotoMetadata: Codable, Sendable, Hashable {
     
     /// User-friendly formatted shutter speed string (e.g. "1/1000s" or "0.5s").
     public var formattedShutterSpeed: String? {
-        guard let exp = exposureTime, exp > 0 else { return nil }
+        guard let exp = exposureTime, exp.isFinite, exp > 0 else { return nil }
         if exp < 1.0 {
-            let denominator = Int(round(1.0 / exp))
-            return "1/\(denominator)s"
+            let inverse = round(1.0 / exp)
+            guard inverse.isFinite, inverse >= 1, inverse < Double(Int.max) else { return nil }
+            return "1/\(Int(inverse))s"
         } else {
             return String(format: "%.1fs", exp)
         }
@@ -143,7 +143,9 @@ public enum PhotoMetadataExtractor: Sendable {
     
     /// Extracts detailed metadata from an existing CGImageSource.
     public static func extract(from source: CGImageSource) -> DetailedPhotoMetadata {
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
+        let primaryIndex = CGImageSourceGetPrimaryImageIndex(source)
+        let index = primaryIndex < CGImageSourceGetCount(source) ? primaryIndex : 0
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else {
             return DetailedPhotoMetadata()
         }
         

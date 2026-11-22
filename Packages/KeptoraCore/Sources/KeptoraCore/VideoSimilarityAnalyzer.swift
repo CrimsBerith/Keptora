@@ -103,17 +103,20 @@ public actor VideoSimilarityAnalyzer {
                 await storeCachedSample(signature, for: asset)
             }
             let bucket = durationBucket(signature.duration)
-            let possible = Set((-1...1).flatMap { durationIndex[bucket + $0] ?? [] })
+            let maxDelta = max(1.5, signature.duration * 0.08 / 0.92)
+            let bucketRadius = Int(ceil(maxDelta / 2.0)) + 1
+            let possible = Set((-bucketRadius...bucketRadius).flatMap { durationIndex[bucket + $0] ?? [] })
             var best: (index: Int, distance: Float)?
 
             for index in possible {
                 let representative = clusters[index].representative
                 guard durationMatches(signature.duration, representative.duration),
-                      abs(signature.aspectRatio - representative.aspectRatio) <= 0.08,
+                      abs(signature.aspectRatio - representative.aspectRatio) <= max(0.08, representative.aspectRatio * 0.08),
                       signature.features.count == representative.features.count else { continue }
                 let distances = zip(signature.features, representative.features).compactMap { lhs, rhs -> Float? in
                     var distance: Float = 0
-                    guard (try? lhs.computeDistance(&distance, to: rhs)) != nil else { return nil }
+                    guard (try? lhs.computeDistance(&distance, to: rhs)) != nil,
+                          distance.isFinite, distance >= 0 else { return nil }
                     return distance
                 }
                 guard distances.count == signature.features.count,
@@ -136,12 +139,14 @@ public actor VideoSimilarityAnalyzer {
         progress(candidates.count, candidates.count)
         return clusters.compactMap { cluster in
             guard cluster.members.count > 1 else { return nil }
-            let memberKey = cluster.members.map(\.id).sorted().map { "\($0.utf8.count):\($0)" }.joined()
+            let sortedMembers = cluster.members.sorted(by: UniversalKeeperPolicy.prefersAsKeeper)
+            let memberKey = sortedMembers.map(\.id).sorted().map { "\($0.utf8.count):\($0)" }.joined()
             return UniversalSimilarityGroup(
                 id: "similar-video:\(StableDigest.fnv1a64(memberKey))",
-                assets: cluster.members,
+                assets: sortedMembers,
                 maximumDistance: cluster.maximumDistance,
-                mediaKind: .video
+                mediaKind: .video,
+                keeperID: sortedMembers.first?.id
             )
         }
     }

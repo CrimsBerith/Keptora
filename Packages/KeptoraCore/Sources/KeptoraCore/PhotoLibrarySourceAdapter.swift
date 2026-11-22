@@ -3,6 +3,11 @@
 import CryptoKit
 import Foundation
 import ImageIO
+#if canImport(AppKit)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
 
 private final class LockedPhotoHasher: @unchecked Sendable {
     private let lock = NSLock()
@@ -70,18 +75,20 @@ private final class SingleShotContinuation<T>: @unchecked Sendable {
 
     func resume(returning value: T) {
         lock.lock()
-        defer { lock.unlock() }
-        if !isResumed {
-            isResumed = true
+        let shouldResume = !isResumed
+        if shouldResume { isResumed = true }
+        lock.unlock()
+        if shouldResume {
             continuation.resume(returning: value)
         }
     }
 
     func resume(throwing error: Error) {
         lock.lock()
-        defer { lock.unlock() }
-        if !isResumed {
-            isResumed = true
+        let shouldResume = !isResumed
+        if shouldResume { isResumed = true }
+        lock.unlock()
+        if shouldResume {
             continuation.resume(throwing: error)
         }
     }
@@ -183,21 +190,14 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
             } else if asset.modificationDate == nil, let cached = resourceSummaries[asset.localIdentifier], cached.filename != nil {
                 summary = cached
             } else {
-                let mightBeEdited = asset.modificationDate != nil &&
-                    abs((asset.modificationDate ?? .distantPast).timeIntervalSince(asset.creationDate ?? .distantPast)) >= 1.0
-                let fastFilename = (asset.value(forKey: "filename") as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let fastFilename, !fastFilename.isEmpty, !mightBeEdited && asset.mediaType != .video {
-                    summary = ResourceSummary(modified: asset.modificationDate ?? .distantPast,
-                        filename: fastFilename,
-                        hasAdjustments: false)
-                } else {
-                    let resources = autoreleasepool { PHAssetResource.assetResources(for: asset) }
-                    let foundFilename = Self.primaryResource(in: resources, mediaType: asset.mediaType)?.originalFilename ?? resources.first?.originalFilename ?? fastFilename
-                    let adjustments = resources.contains { $0.type == .adjustmentData || $0.type == .adjustmentBasePhoto || $0.type == .adjustmentBaseVideo }
-                    summary = ResourceSummary(modified: asset.modificationDate ?? .distantPast,
-                        filename: foundFilename,
-                        hasAdjustments: adjustments)
-                }
+                let resources = autoreleasepool { PHAssetResource.assetResources(for: asset) }
+                let foundFilename = Self.primaryResource(in: resources, mediaType: asset.mediaType)?.originalFilename ?? resources.first?.originalFilename
+                let adjustments = resources.contains { $0.type == .adjustmentData || $0.type == .adjustmentBasePhoto || $0.type == .adjustmentBaseVideo }
+                summary = ResourceSummary(
+                    modified: asset.modificationDate ?? .distantPast,
+                    filename: foundFilename,
+                    hasAdjustments: adjustments
+                )
             }
             // Without a modification date a change cannot be detected, so such items are never reused.
             if asset.modificationDate != nil && summary.filename != nil { summaries[asset.localIdentifier] = summary }
@@ -313,8 +313,12 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
                         } else {
                             singleShot.resume(throwing: error)
                         }
-                    } else if let isInCloud = info?[PHImageResultIsInCloudKey] as? Bool, isInCloud, !allowNetwork,
-                           data == nil || (info?[PHImageResultIsDegradedKey] as? Bool) == true {
+                    } else if (info?[PHImageResultIsDegradedKey] as? Bool) == true {
+                        if !allowNetwork, (info?[PHImageResultIsInCloudKey] as? Bool) == true {
+                            singleShot.resume(throwing: UniversalScanError.networkRequired(displayName))
+                        }
+                        // Wait for full-resolution image data before hashing.
+                    } else if let isInCloud = info?[PHImageResultIsInCloudKey] as? Bool, isInCloud, !allowNetwork, data == nil {
                         singleShot.resume(throwing: UniversalScanError.networkRequired(displayName))
                     } else if let data {
                         var hasher = SHA256()
@@ -353,10 +357,12 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
                         singleShot.resume(throwing: UniversalScanError.networkRequired(displayName))
                     } else if Self.isResourceUnavailable(error) {
                         singleShot.resume(throwing: UniversalScanError.resourceUnavailable(displayName))
+                    } else if Self.isDownloadCancelled(error) {
+                        singleShot.resume(throwing: UniversalScanError.downloadCancelled(displayName))
                     } else {
                         singleShot.resume(throwing: error)
                     }
-                } else if let isInCloud = info?[PHImageResultIsInCloudKey] as? Bool, isInCloud, !allowNetwork {
+                } else if avAsset == nil, let isInCloud = info?[PHImageResultIsInCloudKey] as? Bool, isInCloud, !allowNetwork {
                     singleShot.resume(throwing: UniversalScanError.networkRequired(displayName))
                 } else if let avAsset {
                     singleShot.resume(returning: avAsset)

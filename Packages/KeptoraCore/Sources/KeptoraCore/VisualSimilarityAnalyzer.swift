@@ -91,12 +91,15 @@ public actor VisualSimilarityAnalyzer {
             var bestDistance = Float.greatestFiniteMagnitude
             var bestRank = Float.greatestFiniteMagnitude
             var bestVisionOnly = false
-            var candidateIndices = Set(bandKeys(for: hash, neighbors: true).flatMap { bandIndex[$0] ?? [] })
+            var candidateIndices = Set(hash == 0 ? [] : bandKeys(for: hash, neighbors: true).flatMap { bandIndex[$0] ?? [] })
             let minute = asset.context?.captureTimeIsReliable == true ? asset.context?.captureDate.map { Int($0.timeIntervalSince1970 / 60) } : nil
             if let minute { for bucket in (minute - 1)...(minute + 1) { candidateIndices.formUnion(timeIndex[bucket] ?? []) } }
             if let burst = asset.context?.burstID { candidateIndices.formUnion(burstIndex[burst] ?? []) }
             let locationKeys = nearbyLocationKeys(asset.context?.location)
             for key in locationKeys { candidateIndices.formUnion(locationIndex[key] ?? []) }
+            if candidateIndices.count > 500 {
+                candidateIndices = Set(candidateIndices.prefix(500))
+            }
             
             for clusterIndex in candidateIndices {
                 let rep = clusters[clusterIndex]
@@ -187,12 +190,14 @@ public actor VisualSimilarityAnalyzer {
                 
                 let lhsReport = qualityByAssetID[lhs.id]?.compositeScore ?? 0
                 let rhsReport = qualityByAssetID[rhs.id]?.compositeScore ?? 0
-                if abs(lhsReport - rhsReport) > 2.0 {
-                    return lhsReport > rhsReport
+                let lhsBucket = lhsReport.isFinite ? Int((lhsReport / 2.0).rounded()) : Int.min
+                let rhsBucket = rhsReport.isFinite ? Int((rhsReport / 2.0).rounded()) : Int.min
+                if lhsBucket != rhsBucket {
+                    return lhsBucket > rhsBucket
                 }
                 
-                let lhsPixels = lhs.pixelWidth * lhs.pixelHeight
-                let rhsPixels = rhs.pixelWidth * rhs.pixelHeight
+                let lhsPixels = Int64(max(0, lhs.pixelWidth)) * Int64(max(0, lhs.pixelHeight))
+                let rhsPixels = Int64(max(0, rhs.pixelWidth)) * Int64(max(0, rhs.pixelHeight))
                 if lhsPixels != rhsPixels { return lhsPixels > rhsPixels }
                 
                 let lhsBytes = lhs.byteCount ?? 0
@@ -201,7 +206,8 @@ public actor VisualSimilarityAnalyzer {
                 
                 let lhsDate = lhs.creationDate ?? lhs.modificationDate ?? .distantFuture
                 let rhsDate = rhs.creationDate ?? rhs.modificationDate ?? .distantFuture
-                return lhsDate < rhsDate
+                if lhsDate != rhsDate { return lhsDate < rhsDate }
+                return lhs.id < rhs.id
             }
             return UniversalSimilarityGroup(
                 id: "similar:" + StableDigest.fnv1a64(sortedMembers.map(\.id).sorted().joined(separator: "|")),

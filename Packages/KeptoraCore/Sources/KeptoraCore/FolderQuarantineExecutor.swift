@@ -38,11 +38,21 @@ public actor FolderQuarantineExecutor {
         if !allowPartialFamilies, !LibraryFileFamilies.omittedCompanions(for: selections.map(\.asset)).isEmpty {
             throw UniversalScanError.cleanupNotPermitted(L10n.tr("Linked files remain outside your selection. Review them before removing this photo."))
         }
+        if let rootValues = try? root.resourceValues(forKeys: [.isSymbolicLinkKey]), rootValues.isSymbolicLink == true {
+            throw UniversalScanError.cleanupNotPermitted("Keptora blocked an item outside the selected source.")
+        }
+        let quarantineBase = root.appendingPathComponent(".Keptora Quarantine", isDirectory: true)
+        if FileManager.default.fileExists(atPath: quarantineBase.path) {
+            if let baseValues = try? quarantineBase.resourceValues(forKeys: [.isSymbolicLinkKey]), baseValues.isSymbolicLink == true {
+                throw UniversalScanError.cleanupNotPermitted("Keptora blocked an item outside the selected source.")
+            }
+        }
         let planID = UUID()
-        let quarantineRoot = root.appendingPathComponent(".Keptora Quarantine", isDirectory: true)
+        let quarantineRoot = quarantineBase
             .appendingPathComponent(planID.uuidString, isDirectory: true)
         var operations: [FolderQuarantineOperation] = []
         var paths = Set<String>()
+        var prevalidatedRevisions: [URL: LibraryFileRevision] = [:]
 
         for selection in selections {
             guard !selection.asset.isProtectedFromGlobalSelection else {
@@ -54,11 +64,13 @@ public actor FolderQuarantineExecutor {
                 throw UniversalScanError.cleanupNotPermitted("Keptora blocked an item outside the selected source.")
             }
             try validateReviewed([selection.asset])
+            let rev = LibraryFileRevision.capture(at: originalURL)
             let fresh = try await StreamingSHA256.file(at: originalURL, progress: { _ in })
             try validateReviewed([selection.asset])
             guard fresh.digest == selection.expectedDigest else {
                 throw UniversalScanError.cleanupNotPermitted("A selected file changed after review. Scan again before cleanup.")
             }
+            if let rev { prevalidatedRevisions[originalURL] = rev }
             let destination = quarantineRoot.appendingPathComponent(relative)
             guard LibraryFileIdentity.relativePath(destination, root: quarantineRoot) != nil,
                   !FileManager.default.fileExists(atPath: destination.path) else {
@@ -87,11 +99,14 @@ public actor FolderQuarantineExecutor {
                     withIntermediateDirectories: true
                 )
                 try await beforeQuarantineMove?(operation, index)
-                let beforeMove = try await StreamingSHA256.file(at: operation.originalURL, progress: { _ in })
-                try validateReviewed([reviewedAssets[index]])
-                guard beforeMove.digest == operation.expectedDigest else {
-                    throw UniversalScanError.cleanupNotPermitted("A selected file changed after review. Scan again before cleanup.")
+                let currentRev = LibraryFileRevision.capture(at: operation.originalURL)
+                if currentRev == nil || currentRev != prevalidatedRevisions[operation.originalURL] {
+                    let beforeMove = try await StreamingSHA256.file(at: operation.originalURL, progress: { _ in })
+                    guard beforeMove.digest == operation.expectedDigest else {
+                        throw UniversalScanError.cleanupNotPermitted("A selected file changed after review. Scan again before cleanup.")
+                    }
                 }
+                try validateReviewed([reviewedAssets[index]])
                 try coordinatedMove(from: operation.originalURL, to: operation.quarantineURL)
                 completed.append(operation)
                 let afterMove = try await StreamingSHA256.file(at: operation.quarantineURL, progress: { _ in })
@@ -122,13 +137,13 @@ public actor FolderQuarantineExecutor {
                     rollbackFailed = true
                 }
             }
-            await reconcileAfterCompensation(&record)
+            await reconcileAfterCompensation(&record, isQuarantineRollback: true)
             if rollbackFailed {
                 try? saveManifest(record)
                 throw FolderCleanupFailure(record: record, message: L10n.tr("Some files remain in the recovery folder. Reopen this source and restore its recovery record."))
             } else {
                 let remaining = (try? FileManager.default.contentsOfDirectory(atPath: quarantineRoot.path)) ?? []
-                if remaining.isEmpty {
+                if remaining.allSatisfy({ $0 == "recovery.json" }) {
                     try? FileManager.default.removeItem(at: quarantineRoot)
                 }
             }
@@ -240,10 +255,12 @@ public actor FolderQuarantineExecutor {
         } catch {
             var rollbackFailed = false
             for operation in completed.reversed() {
-                do { try coordinatedMove(from: operation.originalURL, to: operation.quarantineURL) }
-                catch { rollbackFailed = true }
+                do {
+                    try FileManager.default.createDirectory(at: operation.quarantineURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try coordinatedMove(from: operation.originalURL, to: operation.quarantineURL)
+                } catch { rollbackFailed = true }
             }
-            await reconcileAfterCompensation(&restored)
+            await reconcileAfterCompensation(&restored, isQuarantineRollback: false)
             try? saveManifest(restored)
             if rollbackFailed {
                 throw UniversalScanError.cleanupNotPermitted("Restore was interrupted. Keep the recovery folder and retry; verified originals will be preserved.")
@@ -254,6 +271,9 @@ public actor FolderQuarantineExecutor {
     }
 
     private func verifiedFingerprint(at url: URL) async throws -> UniversalExactFingerprint {
+        if verified.count >= 10_000 {
+            verified.removeAll(keepingCapacity: true)
+        }
         let revision = LibraryFileRevision.capture(at: url)
         if let revision, let cached = verified[url], cached.0 == revision { return cached.1 }
         let hash = try await StreamingSHA256.file(at: url, progress: { _ in })
@@ -262,7 +282,7 @@ public actor FolderQuarantineExecutor {
         return hash
     }
 
-    private func reconcileAfterCompensation(_ record: inout FolderQuarantineRecord) async {
+    private func reconcileAfterCompensation(_ record: inout FolderQuarantineRecord, isQuarantineRollback: Bool) async {
         record.restoredAt = nil
         for i in record.operations.indices {
             let op = record.operations[i]
@@ -271,10 +291,17 @@ public actor FolderQuarantineExecutor {
             let location = inRecovery ? op.quarantineURL : op.originalURL
             let hash = try? await Task.detached { try await StreamingSHA256.file(at: location, progress: { _ in }) }.value
             let valid = hash?.digest == op.expectedDigest
-            record.operations[i].state = valid ? (inRecovery ? .moved : .restored) : .interrupted
-            record.operations[i].needsAttention = !valid || (inRecovery && atOriginal)
+            if isQuarantineRollback && !inRecovery && atOriginal && valid {
+                record.operations[i].state = .planned
+                record.operations[i].needsAttention = false
+            } else {
+                record.operations[i].state = valid ? (inRecovery ? .moved : .restored) : .interrupted
+                record.operations[i].needsAttention = !valid || (inRecovery && atOriginal)
+            }
         }
-        if record.operations.allSatisfy({ $0.state == .restored && $0.needsAttention != true }) { record.restoredAt = Date() }
+        if !isQuarantineRollback && record.operations.allSatisfy({ $0.state == .restored && $0.needsAttention != true }) {
+            record.restoredAt = Date()
+        }
     }
 
     private func saveManifest(_ record: FolderQuarantineRecord) throws {
@@ -291,6 +318,7 @@ public actor FolderQuarantineExecutor {
     }
 
     private func coordinatedMove(from source: URL, to destination: URL) throws {
+        #if os(macOS) || os(iOS)
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinationError: NSError?
         var operationError: Error?
@@ -306,5 +334,8 @@ public actor FolderQuarantineExecutor {
         }
         if let coordinationError { throw coordinationError }
         if let operationError { throw operationError }
+        #else
+        try FileManager.default.moveItem(at: source, to: destination)
+        #endif
     }
 }

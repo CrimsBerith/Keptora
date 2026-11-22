@@ -18,8 +18,8 @@ public struct LibraryFileRevision: Codable, Hashable, Sendable {
         var status = stat()
         guard url.withUnsafeFileSystemRepresentation({ path in
             guard let path else { return false }
-            return fstatat(AT_FDCWD, path, &status, 0) == 0
-        }) else { return nil }
+            return fstatat(AT_FDCWD, path, &status, AT_SYMLINK_NOFOLLOW) == 0
+        }), (status.st_mode & S_IFMT) == S_IFREG else { return nil }
         #if canImport(Darwin)
         let changed = status.st_ctimespec
         #else
@@ -77,8 +77,13 @@ public struct LibraryConfiguration: Codable, Hashable, Sendable {
                 func length(_ a: UniversalMediaAsset) -> Int { if case .file(let url) = a.reference { return url.path.count }; return a.displayName.count }
                 if length(lhs) != length(rhs) { return length(lhs) < length(rhs) }
             case .preserve:
-                if let l = quality[lhs.id]?.score, let r = quality[rhs.id]?.score, l != r { return l > r }
-                if let recommendedKeeperID, lhs.id == recommendedKeeperID || rhs.id == recommendedKeeperID { return lhs.id == recommendedKeeperID }
+                let lScore = quality[lhs.id]?.score ?? -Double.infinity
+                let rScore = quality[rhs.id]?.score ?? -Double.infinity
+                if lScore != rScore { return lScore > rScore }
+                if let recommendedKeeperID, lhs.id != rhs.id,
+                   lhs.id == recommendedKeeperID || rhs.id == recommendedKeeperID {
+                    return lhs.id == recommendedKeeperID
+                }
             }
             return UniversalKeeperPolicy.prefersAsKeeper(lhs, rhs)
         }.first?.id
@@ -289,7 +294,15 @@ public struct FolderCleanupFailure: LocalizedError, Sendable {
     public func release(_ lease: Lease) { leases.removeValue(forKey: lease.id); changed() }
     public func beginTermination() { isTerminating = true; changed() }
     public func resumeAfterCancelledTermination() { isTerminating = false; changed() }
-    public func waitForIdle() async { while !leases.isEmpty { try? await Task.sleep(nanoseconds: 50_000_000) } }
+    public func waitForIdle() async {
+        while !leases.isEmpty && !Task.isCancelled {
+            do {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            } catch {
+                break
+            }
+        }
+    }
     private func changed() { for observer in observers.values { observer() } }
 }
 

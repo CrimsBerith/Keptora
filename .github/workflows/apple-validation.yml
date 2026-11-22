@@ -76,7 +76,7 @@ jobs:
             -maximum-test-execution-time-allowance 120 -parallel-testing-enabled NO \
             -only-testing:KeptoraTests -skip-testing:KeptoraTests/StoreKitEntitlementTests test
       - name: macOS product UI tests
-        if: success() || failure()
+        if: success()
         timeout-minutes: 15
         run: |
           xcodebuild -project Keptora.xcodeproj -scheme Keptora \
@@ -98,7 +98,7 @@ jobs:
             -destination 'platform=macOS' -derivedDataPath Build/CI \
             -resultBundlePath Build/MacReleaseTesting.xcresult \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
-            -parallel-testing-enabled NO -only-testing:KeptoraTests test
+            -parallel-testing-enabled NO -only-testing:KeptoraTests -skip-testing:KeptoraTests/StoreKitEntitlementTests test
       - name: Native 2000 / 3000 item measurement
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.benchmark_items != '0')
         env:

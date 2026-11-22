@@ -38,6 +38,33 @@ enum MobileModalRoute: String, Identifiable {
 }
 
 @MainActor
+final class MobileBackgroundTaskHandle {
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+    private let name: String
+
+    init(name: String, expiration: (@MainActor () -> Void)? = nil) {
+        self.name = name
+        self.identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            expiration?()
+            self?.end()
+        }
+    }
+
+    func end() {
+        guard identifier != .invalid else { return }
+        let id = identifier
+        identifier = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    deinit {
+        if identifier != .invalid {
+            UIApplication.shared.endBackgroundTask(identifier)
+        }
+    }
+}
+
+@MainActor
 final class MobileKeptoraStore: ObservableObject {
     enum PhotosAuthorizationAction: Equatable {
         case requestSystemPermission
@@ -1001,6 +1028,9 @@ final class MobileKeptoraStore: ObservableObject {
                     if scanSourceSelection.excludedIDs.contains(previousID) { scanSourceSelection.setSelected(false, id: newID) }
                     folderBookmarks.removeValue(forKey: previousID)
                 }
+                if stale, let fresh = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+                    folderBookmarks[newID] = fresh
+                }
             } catch { connectionErrors.append(L10n.tr("Reconnect an unavailable folder in Sources.")) }
         }
         isRestoringSavedSources = false
@@ -1213,19 +1243,10 @@ final class MobileKeptoraStore: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = false
         checkpointSequence += 1
         let ticket = checkpointSequence, url = scanCheckpointFileURL
-        var bgTask: UIBackgroundTaskIdentifier = .invalid
-        bgTask = UIApplication.shared.beginBackgroundTask(withName: "KeptoraSuspendScan") {
-            if bgTask != .invalid {
-                UIApplication.shared.endBackgroundTask(bgTask)
-                bgTask = .invalid
-            }
-        }
+        let bgHandle = MobileBackgroundTaskHandle(name: "KeptoraSuspendScan")
         Task {
             await checkpointArchive.stop(url: url, ticket: ticket, preserve: true)
-            if bgTask != .invalid {
-                UIApplication.shared.endBackgroundTask(bgTask)
-                bgTask = .invalid
-            }
+            bgHandle.end()
         }
         scanState = .paused
     }
@@ -1278,18 +1299,9 @@ final class MobileKeptoraStore: ObservableObject {
         guard !selection.isEmpty else { return false }
         isCleaningUp = true
         cleanupStatus = L10n.tr("Reviewing selected items…")
-        var bgTask: UIBackgroundTaskIdentifier = .invalid
-        bgTask = UIApplication.shared.beginBackgroundTask(withName: "KeptoraCleanupRemoval") {
-            if bgTask != .invalid {
-                UIApplication.shared.endBackgroundTask(bgTask)
-                bgTask = .invalid
-            }
-        }
+        let bgHandle = MobileBackgroundTaskHandle(name: "KeptoraCleanupRemoval")
         defer {
-            if bgTask != .invalid {
-                UIApplication.shared.endBackgroundTask(bgTask)
-                bgTask = .invalid
-            }
+            bgHandle.end()
             isCleaningUp = false; cleanupStatus = nil; resumePendingPhotoReload()
         }
         var completedIDs: Set<String> = []

@@ -62,8 +62,11 @@ public struct QualityAssessment: Codable, Hashable, Sendable {
         if mean < 24, darkFraction > 0.65 { findings.append(.dark) }
         if mean > 234, brightFraction > 0.65 { findings.append(.bright) }
         // Flat backgrounds and high-frequency noise provide insufficient focus evidence.
-        let informative = variance > 400 && Double(edges) / interior > 0.005 && curvature < max(18, gradient * 1.25)
-        if informative, gradient < 8, curvature < 3, width >= 96, height >= 96 { findings.append(.possibleBlur) }
+        let edgeFraction = Double(edges) / interior
+        let lowNoise = curvature < max(18, gradient * 1.25)
+        let heavyBlur = variance > 250 && lowNoise && gradient < 8 && curvature < 3 && min(width, height) >= 48 && width * height >= 96 * 96
+        let informative = (variance > 400 && edgeFraction > 0.005 && lowNoise) || heavyBlur
+        if informative, gradient < 8, curvature < 3, min(width, height) >= 48, width * height >= 96 * 96 { findings.append(.possibleBlur) }
         return Self(state: informative ? .evaluated : .insufficientDetail, findings: findings,
                     detailScore: min(100, gradient / 20 * 100),
                     exposureScore: max(0, 100 * (1 - max(darkFraction, brightFraction))))

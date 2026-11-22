@@ -68,6 +68,7 @@ public actor LibraryAnalysisCoordinator {
                     forwardPartialCatalogue: Bool = true,
                     checkpointUpdate: @escaping @Sendable (UniversalScanCheckpoint) -> Void = { _ in }) async throws {
         self.configuration = configuration; self.control = control
+        self.session = AnalysisSessionProgress()
         lastProgress.removeAll(); lastProcessed.removeAll()
         // Decode the fingerprint cache while the catalogue loads instead of on the first lookup.
         Task.detached(priority: .utility) { await MediaFingerprintDiskCache.shared.prewarm() }

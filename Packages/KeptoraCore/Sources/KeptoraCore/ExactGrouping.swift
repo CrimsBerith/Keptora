@@ -1,4 +1,6 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#endif
 import Foundation
 
 public enum UniversalScanError: LocalizedError, Sendable {
@@ -18,7 +20,12 @@ public enum UniversalScanError: LocalizedError, Sendable {
         case .downloadCancelled(let name): return L10n.format("Download of %@ was cancelled.", name)
         case .sourcePermissionDenied: return L10n.tr("Keptora does not have permission to access this source.")
         case .unsupportedReference: return L10n.tr("This source reference is not supported.")
-        case .cleanupNotPermitted(let reason): return L10n.tr(String.LocalizationValue(reason))
+        case .cleanupNotPermitted(let reason):
+            #if canImport(Darwin)
+            return L10n.tr(String.LocalizationValue(reason))
+            #else
+            return L10n.tr(reason)
+            #endif
         }
     }
 }
@@ -142,6 +149,7 @@ public actor UniversalExactScanner {
         // A minimum spacing keeps the total write cost linear in practice.
         func emitCheckpointIfNeeded(force: Bool = false) {
             guard !completedEntries.isEmpty else { return }
+            guard !force || pendingEntriesCount > 0 else { return }
             let now = Date()
             let elapsed = now.timeIntervalSince(lastCheckpointEmission)
             if force || (elapsed >= 3.0 && (pendingEntriesCount >= checkpointInterval || elapsed >= 10.0)) {
@@ -181,7 +189,8 @@ public actor UniversalExactScanner {
             let hasUnknownDim = asset.pixelWidth == 0 || asset.pixelHeight == 0
             if hasUnknownDim { unknownDimensionKinds.insert(asset.mediaKind) }
 
-            let dimSig = "d:\(asset.mediaKind.rawValue):\(asset.pixelWidth)x\(asset.pixelHeight):\(Int(asset.duration ?? 0))"
+            let safeDuration = (asset.duration?.isFinite == true) ? Int(max(0, asset.duration!)) : 0
+            let dimSig = "d:\(asset.mediaKind.rawValue):\(asset.pixelWidth)x\(asset.pixelHeight):\(safeDuration)"
             assetDimSignatures[asset.id] = dimSig
             dimCounts[dimSig, default: 0] += 1
 
@@ -216,7 +225,9 @@ public actor UniversalExactScanner {
         }
 
         func recordSingleton(_ asset: UniversalMediaAsset) {
-            let resolvedByteCount = asset.byteCount ?? 0
+            let sig = assetSignatures[asset.id] ?? ""
+            let parsedSize = sig.hasPrefix("s:") ? Int64(sig.dropFirst(2)) : nil
+            let resolvedByteCount = asset.byteCount ?? parsedSize ?? 0
             let fingerprint = UniversalExactFingerprint(
                 digest: "unique:\(asset.id)",
                 byteCount: resolvedByteCount
@@ -361,19 +372,29 @@ enum StreamingSHA256 {
         // Task.detached does not inherit cancellation, so forward it explicitly; otherwise
         // cancelling a scan would keep hashing a multi-gigabyte file to the end.
         let work = Task.detached(priority: .utility) { () -> UniversalExactFingerprint in
+            #if os(macOS) || os(iOS)
             let keys: Set<URLResourceKey> = [.isRegularFileKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
             let values = try url.resourceValues(forKeys: keys)
             guard values.isRegularFile == true else { throw UniversalScanError.inaccessibleAsset(url.lastPathComponent) }
-            if values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus == .notDownloaded {
+            if values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus != .current {
                 throw UniversalScanError.networkRequired(url.lastPathComponent)
             }
+            #else
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
+            guard values.isRegularFile == true else { throw UniversalScanError.inaccessibleAsset(url.lastPathComponent) }
+            #endif
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
+            #if canImport(CryptoKit)
             var hasher = SHA256()
+            #else
+            var hasher = PortableSHA256()
+            #endif
             var bytes: Int64 = 0
             var finished = false
             while !finished {
                 try Task.checkCancellation()
+                #if canImport(ObjectiveC)
                 let didReadChunk: Bool = try autoreleasepool {
                     guard let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty else {
                         return false
@@ -382,6 +403,16 @@ enum StreamingSHA256 {
                     bytes += Int64(chunk.count)
                     return true
                 }
+                #else
+                let didReadChunk: Bool
+                if let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
+                    hasher.update(data: chunk)
+                    bytes += Int64(chunk.count)
+                    didReadChunk = true
+                } else {
+                    didReadChunk = false
+                }
+                #endif
                 if didReadChunk {
                     progress(bytes)
                 } else {
@@ -398,3 +429,82 @@ enum StreamingSHA256 {
         }
     }
 }
+
+#if !canImport(CryptoKit)
+private struct PortableSHA256 {
+    private static let k: [UInt32] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ]
+    private var state: [UInt32] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    ]
+    private var buffer = Data()
+    private var totalBytes: UInt64 = 0
+
+    mutating func update(data: Data) {
+        totalBytes &+= UInt64(data.count)
+        buffer.append(data)
+        while buffer.count >= 64 {
+            let block = buffer.prefix(64)
+            process(block: block)
+            buffer.removeFirst(64)
+        }
+    }
+
+    mutating func finalize() -> [UInt8] {
+        var padded = buffer
+        padded.append(0x80)
+        while (padded.count % 64) != 56 { padded.append(0x00) }
+        var bitLen = (totalBytes &* 8).bigEndian
+        withUnsafeBytes(of: &bitLen) { padded.append(contentsOf: $0) }
+        var offset = 0
+        while offset < padded.count {
+            process(block: padded[offset..<(offset + 64)])
+            offset += 64
+        }
+        var out: [UInt8] = []
+        out.reserveCapacity(32)
+        for word in state {
+            var be = word.bigEndian
+            withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
+        }
+        return out
+    }
+
+    private mutating func process(block: Data) {
+        var w = [UInt32](repeating: 0, count: 64)
+        let base = block.startIndex
+        for i in 0..<16 {
+            let o = base + i * 4
+            w[i] = (UInt32(block[o]) << 24) | (UInt32(block[o + 1]) << 16) | (UInt32(block[o + 2]) << 8) | UInt32(block[o + 3])
+        }
+        for i in 16..<64 {
+            let s0 = ((w[i - 15] >> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >> 3)
+            let s1 = ((w[i - 2] >> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >> 10)
+            w[i] = w[i - 16] &+ s0 &+ w[i - 7] &+ s1
+        }
+        var a = state[0], b = state[1], c = state[2], d = state[3]
+        var e = state[4], f = state[5], g = state[6], h = state[7]
+        for i in 0..<64 {
+            let s1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7))
+            let ch = (e & f) ^ ((~e) & g)
+            let t1 = h &+ s1 &+ ch &+ Self.k[i] &+ w[i]
+            let s0 = ((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10))
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = s0 &+ maj
+            h = g; g = f; f = e; e = d &+ t1
+            d = c; c = b; b = a; a = t1 &+ t2
+        }
+        state[0] &+= a; state[1] &+= b; state[2] &+= c; state[3] &+= d
+        state[4] &+= e; state[5] &+= f; state[6] &+= g; state[7] &+= h
+    }
+}
+#endif

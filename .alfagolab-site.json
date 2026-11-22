@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "website_repository": "/Users/khankartal/Desktop/alfagolab.com",
+  "website_repository": "../alfagolab.com",
   "support_email": "support@alfagolab.com",
   "apps": [
     {

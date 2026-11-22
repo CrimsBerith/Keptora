@@ -164,7 +164,7 @@ struct GlassStyle: Sendable, Equatable {
     }
 }
 
-struct GlassEffectContainer<Content: View>: View {
+struct KeptoraGlassEffectContainer<Content: View>: View {
     var spacing: CGFloat
     let content: Content
 
@@ -183,6 +183,8 @@ struct GlassEffectContainer<Content: View>: View {
         }
     }
 }
+
+typealias GlassEffectContainer = KeptoraGlassEffectContainer
 
 struct GlassEffectModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme

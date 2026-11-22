@@ -291,8 +291,13 @@ private final class PhotoImageRequest: @unchecked Sendable {
         lock.lock()
         wasCancelled = true
         let id = requestID
-        let cont = didResume ? nil : continuation
-        didResume = true
+        let cont: CheckedContinuation<UIImage?, Never>?
+        if !didResume, let existing = continuation {
+            didResume = true
+            cont = existing
+        } else {
+            cont = nil
+        }
         lock.unlock()
         if id != PHInvalidImageRequestID {
             manager.cancelImageRequest(id)

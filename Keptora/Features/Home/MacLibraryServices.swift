@@ -26,7 +26,7 @@ final class MacSourceAccessCoordinator {
         for (id, bookmark) in bookmarks {
             guard scopes[id] != nil else { continue }
             var stale = false
-            let resolved = try URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale)
+            let resolved = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutImplicitStartAccessing], relativeTo: nil, bookmarkDataIsStale: &stale)
             guard id == "folder:" + LibraryFileIdentity.key(for: resolved) else { throw UniversalScanError.sourcePermissionDenied }
             if scopes[id]?.standardizedFileURL != resolved.standardizedFileURL {
                 guard resolved.startAccessingSecurityScopedResource() else { throw UniversalScanError.sourcePermissionDenied }
@@ -128,7 +128,9 @@ struct MacGalleryProjection: Sendable {
         candidates: [:],
         issuesByAsset: [:],
         findingCounts: [:],
-        qualityCounts: [:]
+        qualityCounts: [:],
+        screenshotCount: 0,
+        videoCount: 0
     )
 
     let visible: [UniversalMediaAsset]
@@ -140,6 +142,8 @@ struct MacGalleryProjection: Sendable {
     let issuesByAsset: [String: AnalysisIssue]
     let findingCounts: [LibraryFindingFilter: Int]
     let qualityCounts: [LibraryQualityFilter: Int]
+    let screenshotCount: Int
+    let videoCount: Int
     static func build(_ input: MacGalleryProjectionInput) -> MacGalleryProjection? {
         let assets = input.assets
         let groups = input.groups
@@ -149,10 +153,14 @@ struct MacGalleryProjection: Sendable {
         let context = input.context
         let findingIDs = context.finding.ids(groups: groups, quality: quality)
         let qualityIDs = (context.quality ?? .all).ids(quality: quality, issues: issues)
+        var screenshots = 0
+        var videos = 0
         var visible: [UniversalMediaAsset] = []
         visible.reserveCapacity(assets.count)
         for (index, item) in assets.enumerated() {
             if index.isMultiple(of: 512), Task.isCancelled { return nil }
+            if item.context?.isScreenshot == true { screenshots += 1 }
+            if item.mediaKind == .video { videos += 1 }
             guard
                 findingIDs?.contains(item.id) ?? true,
                 qualityIDs?.contains(item.id) ?? true,
@@ -193,7 +201,9 @@ struct MacGalleryProjection: Sendable {
             candidates: decisions.candidatesByGroup(groups),
             issuesByAsset: Dictionary(issues.map { ($0.assetID, $0) }, uniquingKeysWith: { first, _ in first }),
             findingCounts: findingCounts,
-            qualityCounts: qualityCounts
+            qualityCounts: qualityCounts,
+            screenshotCount: screenshots,
+            videoCount: videos
         )
     }
 }

@@ -15,8 +15,12 @@ public enum MetadataDoctorEngine: Sendable {
     /// The movie is staged and verified before replacing the original.
     public static func stripLocationDataIncludingMovieCompanion(at imageURL: URL) async throws {
         let fileManager = FileManager.default
-        let movieURLs = ["mov", "MOV"].map { imageURL.deletingPathExtension().appendingPathExtension($0) }
-        if let movieURL = movieURLs.first(where: { fileManager.fileExists(atPath: $0.path) }) {
+        let baseStem = imageURL.deletingPathExtension().lastPathComponent.lowercased()
+        let parentDir = imageURL.deletingLastPathComponent()
+        let siblingMovies = (try? fileManager.contentsOfDirectory(at: parentDir, includingPropertiesForKeys: nil))?.filter {
+            $0.pathExtension.lowercased() == "mov" && $0.deletingPathExtension().lastPathComponent.lowercased() == baseStem
+        } ?? []
+        if let movieURL = siblingMovies.first {
             try await stripQuickTimeLocation(at: movieURL)
         }
         try stripLocationData(from: imageURL, destinationURL: imageURL)
@@ -26,8 +30,16 @@ public enum MetadataDoctorEngine: Sendable {
         let asset = AVURLAsset(url: movieURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
         let metadata = try await asset.load(.metadata)
         let filtered = metadata.filter { item in
-            guard let identifier = item.identifier?.rawValue.lowercased() else { return true }
-            return !identifier.contains("location") && !identifier.contains("iso6709") && !identifier.contains("gps")
+            if item.commonKey == .commonKeyLocation { return false }
+            if let identifier = item.identifier?.rawValue.lowercased(),
+               identifier.contains("location") || identifier.contains("iso6709") || identifier.contains("gps") || identifier.contains("xyz") {
+                return false
+            }
+            if let keyStr = (item.key as? String)?.lowercased(),
+               keyStr.contains("location") || keyStr.contains("iso6709") || keyStr.contains("gps") || keyStr.contains("xyz") {
+                return false
+            }
+            return true
         }
         guard filtered.count != metadata.count else { return }
         guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
@@ -44,15 +56,19 @@ public enum MetadataDoctorEngine: Sendable {
         exporter.metadata = filtered
         let exportSession = SendableAssetExportSession(exporter)
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            exporter.exportAsynchronously {
-                switch exportSession.value.status {
-                case .completed: continuation.resume()
-                case .cancelled: continuation.resume(throwing: CancellationError())
-                case .failed: continuation.resume(throwing: exportSession.value.error ?? CocoaError(.fileWriteUnknown))
-                default: continuation.resume(throwing: exportSession.value.error ?? CocoaError(.fileWriteUnknown))
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                exporter.exportAsynchronously {
+                    switch exportSession.value.status {
+                    case .completed: continuation.resume()
+                    case .cancelled: continuation.resume(throwing: CancellationError())
+                    case .failed: continuation.resume(throwing: exportSession.value.error ?? CocoaError(.fileWriteUnknown))
+                    default: continuation.resume(throwing: exportSession.value.error ?? CocoaError(.fileWriteUnknown))
+                    }
                 }
             }
+        } onCancel: {
+            exportSession.value.cancelExport()
         }
 
         guard fileManager.fileExists(atPath: temporaryURL.path) else { throw CocoaError(.fileWriteUnknown) }
@@ -71,14 +87,13 @@ public enum MetadataDoctorEngine: Sendable {
     /// - `2024-08-15-14-23-10.jpg`
     /// - `Screenshot 2024-08-15 at 14.23.10.png`
     /// - `WhatsApp Image 2024-08-15 at 14.23.10.jpeg`
+    private static let filenameDateRegexes: [NSRegularExpression] = [
+        #"(19\d{2}|20\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?:[-_ ]|\s+at\s+)([0-2]\d)[-_.]?([0-5]\d)[-_.]?([0-5]\d)"#,
+        #"(19\d{2}|20\d{2})[-_]([01]\d)[-_]([0-3]\d)"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     public static func inferDateFromFilename(_ filename: String) -> Date? {
-        let regexPatterns = [
-            #"(20\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?:[-_ ]|\s+at\s+)([0-2]\d)[-_.]?([0-5]\d)[-_.]?([0-5]\d)"#,
-            #"(20\d{2})[-_]([01]\d)[-_]([0-3]\d)"#
-        ]
-        
-        for pattern in regexPatterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+        for regex in filenameDateRegexes {
             let range = NSRange(filename.startIndex..<filename.endIndex, in: filename)
             if let match = regex.firstMatch(in: filename, range: range) {
                 var comp = DateComponents()
@@ -107,6 +122,9 @@ public enum MetadataDoctorEngine: Sendable {
                 // Reject impossible dates (e.g. month 19, day 39) instead of letting Calendar roll them over.
                 guard let month = comp.month, (1...12).contains(month),
                       let day = comp.day, (1...31).contains(day),
+                      let hour = comp.hour, (0...23).contains(hour),
+                      let minute = comp.minute, (0...59).contains(minute),
+                      let second = comp.second, (0...59).contains(second),
                       let date = Calendar.current.date(from: comp),
                       Calendar.current.component(.month, from: date) == month,
                       Calendar.current.component(.day, from: date) == day else { continue }
@@ -151,29 +169,78 @@ public enum MetadataDoctorEngine: Sendable {
             throw CocoaError(.fileWriteUnknown)
         }
         
-        for i in 0..<count {
-            if var properties = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any] {
-                // CGImageDestination overlays these properties on the source metadata, so omitting a
-                // key keeps the original value. kCFNull is what actually removes it.
-                properties[kCGImagePropertyGPSDictionary] = kCFNull
-                
-                // Clean sensitive TIFF fields
-                if var tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
-                    tiff[kCGImagePropertyTIFFArtist] = kCFNull
-                    tiff[kCGImagePropertyTIFFCopyright] = kCFNull
-                    properties[kCGImagePropertyTIFFDictionary] = tiff
+        let supportedCopyTypes = (CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? []
+        var copiedWithoutReencoding = false
+        
+        if supportedCopyTypes.contains(uti as String) {
+            var pathsToRemove: [CFString] = []
+            if let meta = CGImageSourceCopyMetadataAtIndex(source, 0, nil),
+               let mutableMeta = CGImageMetadataCreateMutableCopy(meta) {
+                CGImageMetadataEnumerateTagsUsingBlock(mutableMeta, nil, nil) { path, tag in
+                    let pathStr = path as String
+                    let name = (CGImageMetadataTagCopyName(tag) as String?) ?? ""
+                    let lowerPath = pathStr.lowercased()
+                    let lowerName = name.lowercased()
+                    if lowerPath.contains("gps") || lowerName.contains("gps") ||
+                       lowerName == "artist" || lowerName == "copyright" || lowerName == "byline" || lowerName == "by-line" ||
+                       lowerName == "cameraownername" || lowerName == "ownername" || lowerName == "usercomment" ||
+                       lowerName == "city" || lowerName == "sublocation" || lowerName == "sub-location" ||
+                       lowerName.contains("countryprimarylocationname") {
+                        pathsToRemove.append(path)
+                    }
+                    return true
                 }
-                
-                CGImageDestinationAddImageFromSource(destination, source, i, properties as CFDictionary)
-            } else {
-                CGImageDestinationAddImageFromSource(destination, source, i, [kCGImagePropertyGPSDictionary: kCFNull] as CFDictionary)
+                for p in pathsToRemove {
+                    CGImageMetadataRemoveTagWithPath(mutableMeta, nil, p)
+                }
+                let copyOptions: [CFString: Any] = [
+                    kCGImageDestinationMetadata: mutableMeta,
+                    kCGImageDestinationMergeMetadata: kCFBooleanFalse as Any
+                ]
+                var copyError: Unmanaged<CFError>?
+                if CGImageDestinationCopyImageSource(destination, source, copyOptions as CFDictionary, &copyError) {
+                    copiedWithoutReencoding = true
+                }
             }
         }
         
-        guard CGImageDestinationFinalize(destination) else {
-            // Never leave a partial file behind, whether writing to a temp file or a new copy.
-            try? FileManager.default.removeItem(at: targetWriteURL)
-            throw CocoaError(.fileWriteUnknown)
+        if !copiedWithoutReencoding {
+            for i in 0..<count {
+                if var properties = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any] {
+                    // CGImageDestination overlays these properties on the source metadata, so omitting a
+                    // key keeps the original value. kCFNull is what actually removes it.
+                    properties[kCGImagePropertyGPSDictionary] = kCFNull
+                    
+                    // Clean sensitive TIFF, IPTC and EXIF owner/location fields
+                    if var tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+                        tiff[kCGImagePropertyTIFFArtist] = kCFNull
+                        tiff[kCGImagePropertyTIFFCopyright] = kCFNull
+                        properties[kCGImagePropertyTIFFDictionary] = tiff
+                    }
+                    if var iptc = properties[kCGImagePropertyIPTCDictionary] as? [CFString: Any] {
+                        iptc[kCGImagePropertyIPTCCity] = kCFNull
+                        iptc[kCGImagePropertyIPTCSubLocation] = kCFNull
+                        iptc[kCGImagePropertyIPTCCountryPrimaryLocationName] = kCFNull
+                        iptc[kCGImagePropertyIPTCByline] = kCFNull
+                        properties[kCGImagePropertyIPTCDictionary] = iptc
+                    }
+                    if var exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+                        exif[kCGImagePropertyExifCameraOwnerName] = kCFNull
+                        exif[kCGImagePropertyExifUserComment] = kCFNull
+                        properties[kCGImagePropertyExifDictionary] = exif
+                    }
+                    
+                    CGImageDestinationAddImageFromSource(destination, source, i, properties as CFDictionary)
+                } else {
+                    CGImageDestinationAddImageFromSource(destination, source, i, [kCGImagePropertyGPSDictionary: kCFNull] as CFDictionary)
+                }
+            }
+            
+            guard CGImageDestinationFinalize(destination) else {
+                // Never leave a partial file behind, whether writing to a temp file or a new copy.
+                try? FileManager.default.removeItem(at: targetWriteURL)
+                throw CocoaError(.fileWriteUnknown)
+            }
         }
         
         if let originalAttributes {
@@ -206,6 +273,13 @@ public enum MetadataDoctorEngine: Sendable {
                     try? FileManager.default.removeItem(at: tempURL)
                     throw error
                 }
+            }
+            if let originalAttributes {
+                var attributesToRestore: [FileAttributeKey: Any] = [:]
+                if let creation = originalAttributes[.creationDate] { attributesToRestore[.creationDate] = creation }
+                if let posix = originalAttributes[.posixPermissions] { attributesToRestore[.posixPermissions] = posix }
+                if let modDate = originalAttributes[.modificationDate] { attributesToRestore[.modificationDate] = modDate }
+                try? FileManager.default.setAttributes(attributesToRestore, ofItemAtPath: destinationURL.path)
             }
         }
     }

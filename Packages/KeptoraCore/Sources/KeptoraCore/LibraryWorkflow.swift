@@ -21,6 +21,31 @@ public enum LibraryRevisionValidator {
     /// Check the metadata revision the user actually reviewed before hashing or
     /// starting either kind of removal. This also covers manual archive choices.
     public static func validate(_ assets: [UniversalMediaAsset]) throws {
+        #if canImport(Photos)
+        let photoAssets = assets.compactMap { asset -> (String, UniversalMediaAsset)? in
+            if case .photoLibrary(let id) = asset.reference { return (id, asset) }
+            return nil
+        }
+        if !photoAssets.isEmpty {
+            let ids = photoAssets.map(\.0)
+            let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+            var fetched: [String: PHAsset] = [:]
+            fetchResult.enumerateObjects { asset, _, _ in
+                fetched[asset.localIdentifier] = asset
+            }
+            for (id, asset) in photoAssets {
+                guard let current = fetched[id],
+                      current.modificationDate == asset.modificationDate,
+                      current.creationDate == asset.creationDate,
+                      current.pixelWidth == asset.pixelWidth, current.pixelHeight == asset.pixelHeight,
+                      (asset.duration == nil || current.duration == asset.duration),
+                      current.isFavorite == asset.isFavorite,
+                      current.isHidden == asset.isHidden else {
+                    throw UnifiedLibraryError.selectionChanged
+                }
+            }
+        }
+        #endif
         for asset in assets {
             switch asset.reference {
             case .file(let url):
@@ -33,17 +58,11 @@ public enum LibraryRevisionValidator {
                 let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
                 if let date = asset.modificationDate, values.contentModificationDate != date { throw UnifiedLibraryError.selectionChanged }
                 if let size = asset.byteCount, values.fileSize.map(Int64.init) != size { throw UnifiedLibraryError.selectionChanged }
-            case .photoLibrary(let id):
-                #if canImport(Photos)
-                guard let current = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
-                      current.modificationDate == asset.modificationDate,
-                      current.creationDate == asset.creationDate,
-                      current.pixelWidth == asset.pixelWidth, current.pixelHeight == asset.pixelHeight,
-                      (asset.duration == nil || current.duration == asset.duration),
-                      current.isFavorite == asset.isFavorite,
-                      current.isHidden == asset.isHidden else { throw UnifiedLibraryError.selectionChanged }
-                #else
+            case .photoLibrary:
+                #if !canImport(Photos)
                 throw UnifiedLibraryError.sourceUnavailable(asset.sourceID)
+                #else
+                break
                 #endif
             }
         }
@@ -172,6 +191,7 @@ public actor UnifiedLibraryAdapter: SourceAdapter {
     public private(set) var catalogue = LibrarySourceCatalogue()
     private var partialItems: [String: [UniversalMediaAsset]] = [:]
     private var lastPartialPublish = Date.distantPast
+    private var activeSessionToken = UUID()
 
     public init(adapters: [any SourceAdapter], selectedSourceIDs: Set<String>? = nil) {
         let scoped = adapters.filter { selectedSourceIDs?.contains($0.source.id) ?? true }
@@ -187,11 +207,14 @@ public actor UnifiedLibraryAdapter: SourceAdapter {
         try await enumerateAssets(onSourceBatch: nil)
     }
     public func enumerateAssets(control: LibraryAnalysisControl? = nil, onSourceBatch: (@Sendable ([UniversalMediaAsset], [LibrarySourceCoverage], LibrarySourceCatalogue) async -> Void)?) async throws -> [UniversalMediaAsset] {
+        let sessionToken = UUID()
+        self.activeSessionToken = sessionToken
         var items: [UniversalMediaAsset] = [], reports: [LibrarySourceCoverage] = []
         var batches: [String: [UniversalMediaAsset]] = [:]
         coverage = []; catalogue = .init(); partialItems = [:]; lastPartialPublish = .distantPast
         for adapter in adapters {
             try Task.checkCancellation(); try await control?.waitIfPaused()
+            guard self.activeSessionToken == sessionToken else { throw CancellationError() }
             batches[adapter.source.id] = []
             let auth = await adapter.authorizationStatus()
             guard auth == .authorized || auth == .limited else {
@@ -323,7 +346,11 @@ public struct LibraryReviewGroup: Identifiable, Sendable {
 
 extension UniversalMediaAsset {
     public var formattedDuration: String {
-        let value = max(0, Int((duration ?? 0).rounded()))
+        guard let d = duration, d.isFinite, d >= 0 else { return "0:00" }
+        let value = Int(min(d.rounded(), Double(Int.max)))
+        if value >= 3600 {
+            return String(format: "%d:%02d:%02d", value / 3600, (value % 3600) / 60, value % 60)
+        }
         return String(format: "%d:%02d", value / 60, value % 60)
     }
     public func sourceBadgeKey(in sources: [LibrarySource]) -> String {

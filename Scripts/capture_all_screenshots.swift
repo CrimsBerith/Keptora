@@ -131,7 +131,8 @@ func captureAndExport(named filename: String, outDir: URL) {
     print("✓ Saved App Store Screenshot: \(filename) (2880x1800 RGB, no alpha)")
 }
 
-let outDir = URL(fileURLWithPath: "/Users/khankartal/Desktop/MAC APPS NEARLY FINISHED/Keptora_Phase_5O_Calisan_Xcode_Projesi/AppStore/Generated/Screenshots/Mac")
+let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+let outDir = projectRoot.appendingPathComponent("AppStore/Generated/Screenshots/Mac", isDirectory: true)
 try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
 print("Starting 6-Screen App Store Screenshot Generation...")

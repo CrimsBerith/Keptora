@@ -221,8 +221,8 @@ public enum UniversalKeeperPolicy: Sendable {
         }
         
         // 2. Higher Resolution (Total Megapixels)
-        let lhsPixels = lhs.pixelWidth * lhs.pixelHeight
-        let rhsPixels = rhs.pixelWidth * rhs.pixelHeight
+        let lhsPixels = Int64(max(0, lhs.pixelWidth)) * Int64(max(0, lhs.pixelHeight))
+        let rhsPixels = Int64(max(0, rhs.pixelWidth)) * Int64(max(0, rhs.pixelHeight))
         if lhsPixels != rhsPixels {
             return lhsPixels > rhsPixels
         }
@@ -234,9 +234,13 @@ public enum UniversalKeeperPolicy: Sendable {
             return lhsBytes > rhsBytes
         }
         
-        // 4. Video duration (prefer full uncut version)
-        if let lhsDur = lhs.duration, let rhsDur = rhs.duration, abs(lhsDur - rhsDur) > 0.1 {
-            return lhsDur > rhsDur
+        // 4. Video duration (prefer full uncut version; quantized to preserve strict weak ordering)
+        if let lhsDur = lhs.duration, lhsDur.isFinite, let rhsDur = rhs.duration, rhsDur.isFinite {
+            let lhsBucket = Int64((max(0, lhsDur) * 10.0).rounded())
+            let rhsBucket = Int64((max(0, rhsDur) * 10.0).rounded())
+            if lhsBucket != rhsBucket {
+                return lhsBucket > rhsBucket
+            }
         }
         
         // 5. Earliest creation date (original authentic capture)
@@ -247,7 +251,11 @@ public enum UniversalKeeperPolicy: Sendable {
         }
         
         // 6. Stable alphabetical tie-breaker
-        return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
+        let nameOrder = lhs.displayName.localizedStandardCompare(rhs.displayName)
+        if nameOrder != .orderedSame {
+            return nameOrder == .orderedAscending
+        }
+        return lhs.id < rhs.id
     }
 
     public static func qualityScore(for asset: UniversalMediaAsset) -> Int {

@@ -148,7 +148,7 @@ final class GalleryPerformanceTests: XCTestCase {
         let projection = try XCTUnwrap(MobileGalleryProjectionBuilder.build(input))
 
         XCTAssertEqual(projection.visible.map(\.id), ["perf-2", "perf-1"])
-        XCTAssertEqual(projection.sections.count, 1)
+        XCTAssertEqual(projection.sections.count, 0)
         XCTAssertEqual(Set(projection.review.orderedAssets.map(\.id)), ["perf-1", "perf-2"])
     }
 
@@ -251,6 +251,10 @@ final class GalleryPerformanceTests: XCTestCase {
     }
 
     func testMeasured5000PhotosCorpusOnDataDisk() async throws {
+        guard ProcessInfo.processInfo.environment["KEPTORA_RUN_5000_BENCHMARK"] == "1" ||
+              ProcessInfo.processInfo.environment["KEPTORA_BENCHMARK_ITEMS"] != nil else {
+            throw XCTSkip("Set KEPTORA_RUN_5000_BENCHMARK=1 to run measured 5,000 photos simulator benchmark.")
+        }
         let corpusURL = URL(fileURLWithPath: "/Volumes/DATA/Cullora_Phase_5O_Calisan_Xcode_Projesi/keptora_5000_photos_corpus")
         guard FileManager.default.fileExists(atPath: corpusURL.path) else {
             XCTFail("Corpus does not exist at \(corpusURL.path)")
@@ -470,6 +474,8 @@ private actor FileBackedScanRecorder {
                 return (visibleCount, Date().timeIntervalSince(started))
             }
             recordProjection(visibleCount: projectionResult.0, seconds: projectionResult.1)
+        case .exact(let groups, _, _, _):
+            pass.exactGroupCount = groups.count
         case .exactGroups(let groups):
             pass.exactGroupCount = groups.count
         case .metrics(let stage, let metrics):

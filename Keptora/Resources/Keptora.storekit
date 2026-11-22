@@ -13,16 +13,6 @@
           "locale": "en_US"
         },
         {
-          "description": "Hebt das 100-Element-Limit für Vorschläge auf",
-          "displayName": "Keptora Pro Lifetime",
-          "locale": "de_DE"
-        },
-        {
-          "description": "Supprime la limite de 100 suggestions",
-          "displayName": "Keptora Pro à vie",
-          "locale": "fr_FR"
-        },
-        {
           "description": "100 öğelik toplu öneri seçimi sınırını kaldır",
           "displayName": "Keptora Pro Ömür Boyu",
           "locale": "tr_TR"

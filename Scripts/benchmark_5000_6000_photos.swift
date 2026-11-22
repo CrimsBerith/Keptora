@@ -335,7 +335,10 @@ let report = BenchmarkFullReport(
 let jsonEncoder = JSONEncoder()
 jsonEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 if let jsonData = try? jsonEncoder.encode(report) {
-    let outURL = URL(fileURLWithPath: "/Users/khankartal/.gemini/antigravity/brain/65981095-4732-4559-8f4e-343581e8db84/scratch/benchmark_5000_results.json")
+    let outDir = ProcessInfo.processInfo.environment["KEPTORA_BENCHMARK_OUTPUT_DIR"].map(URL.init(fileURLWithPath:))
+        ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("scratch", isDirectory: true)
+    try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+    let outURL = outDir.appendingPathComponent("benchmark_5000_results.json")
     try? jsonData.write(to: outURL)
     print("\nBenchmark results saved to: \(outURL.path)")
 }

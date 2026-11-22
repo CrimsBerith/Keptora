@@ -30,8 +30,12 @@ public enum LaunchArguments {
     }
 
     public static var isUITestingEnabled: Bool {
+        #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         let env = ProcessInfo.processInfo.environment
         return args.contains("-ui-testing") || env[uiTestingEnvironmentKey] == "1"
+        #else
+        return false
+        #endif
     }
 }

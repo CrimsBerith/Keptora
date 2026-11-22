@@ -38,6 +38,7 @@ public actor MediaFingerprintDiskCache {
     private var pendingAccess: [String: Int64] = [:]
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private var statementCache: [String: OpaquePointer] = [:]
 
     public init(customCacheURL: URL? = nil, maximumEntries: Int = MediaFingerprintDiskCache.defaultMaximumEntries,
                 maximumBytes: Int = MediaFingerprintDiskCache.defaultMaximumBytes) {
@@ -57,7 +58,8 @@ public actor MediaFingerprintDiskCache {
     }
 
     deinit {
-        if let db { sqlite3_close(db) }
+        for stmt in statementCache.values { sqlite3_finalize(stmt) }
+        if let db { sqlite3_close_v2(db) }
     }
 
     /// Opens the database before a scan so the first lookup does not pay for it.
@@ -116,6 +118,8 @@ public actor MediaFingerprintDiskCache {
     public func clear() async {
         guard openIfNeeded() else { return }
         commit()
+        for stmt in statementCache.values { sqlite3_finalize(stmt) }
+        statementCache.removeAll()
         if exec("DELETE FROM entries") {
             entryCount = 0
             totalCost = 0
@@ -167,7 +171,9 @@ public actor MediaFingerprintDiskCache {
     }
 
     private func closeDatabase() {
-        if let db { sqlite3_close(db) }
+        for stmt in statementCache.values { sqlite3_finalize(stmt) }
+        statementCache.removeAll()
+        if let db { sqlite3_close_v2(db) }
         db = nil
         inTransaction = false
         pendingWrites = 0
@@ -182,9 +188,21 @@ public actor MediaFingerprintDiskCache {
 
     private func withStatement<T>(_ sql: String, _ body: (OpaquePointer) -> T?) -> T? {
         guard let db else { return nil }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return nil }
-        defer { sqlite3_finalize(statement) }
+        let statement: OpaquePointer
+        if let cached = statementCache[sql] {
+            sqlite3_reset(cached)
+            sqlite3_clear_bindings(cached)
+            statement = cached
+        } else {
+            var newStatement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &newStatement, nil) == SQLITE_OK, let newStatement else { return nil }
+            statementCache[sql] = newStatement
+            statement = newStatement
+        }
+        defer {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
         return body(statement)
     }
 
@@ -213,7 +231,9 @@ public actor MediaFingerprintDiskCache {
 
     private func commit() {
         guard inTransaction else { return }
-        exec("COMMIT")
+        if !exec("COMMIT") {
+            _ = exec("ROLLBACK")
+        }
         inTransaction = false
         pendingWrites = 0
     }
@@ -260,6 +280,7 @@ public actor MediaFingerprintDiskCache {
                 return rows
             } ?? []
             guard !victims.isEmpty else { break }
+            var deletedAny = false
             for (key, cost) in victims {
                 guard entryCount > entryTarget || totalCost > byteTarget else { break }
                 let deleted = withStatement("DELETE FROM entries WHERE key = ?") { statement -> Bool? in
@@ -267,10 +288,12 @@ public actor MediaFingerprintDiskCache {
                     return sqlite3_step(statement) == SQLITE_DONE
                 } ?? false
                 if deleted {
+                    deletedAny = true
                     entryCount -= 1
                     totalCost -= cost
                 }
             }
+            guard deletedAny else { break }
         }
         noteWrite()
     }

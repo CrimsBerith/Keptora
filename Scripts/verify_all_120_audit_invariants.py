@@ -54,13 +54,15 @@ def main() -> int:
     else:
         errors.append("PhysicalArchiveExporter.swift not found")
 
-    # 5. Verify StoreKit offline entitlement fallback in StoreEntitlementController & MobilePurchaseController (BUG-110)
+    # 5. Verify StoreKit 2 cryptographic entitlement resolution without insecure UserDefaults bypass (BUG-110)
     for rel in ("Keptora/Core/Purchases/StoreEntitlementController.swift", "KeptoraiOS/App/MobilePurchaseController.swift"):
         p = repo / rel
         if p.exists():
             content = p.read_text(encoding="utf-8")
-            if "verifiedTransactionIDKey" not in content:
-                errors.append(f"{rel}: Missing offline entitlement fallback verifiedTransactionIDKey (BUG-110)")
+            if "Transaction.currentEntitlements" not in content:
+                errors.append(f"{rel}: Missing StoreKit 2 Transaction.currentEntitlements check (BUG-110)")
+            if "verifiedTransactionIDKey" in content:
+                errors.append(f"{rel}: Insecure UserDefaults entitlement bypass verifiedTransactionIDKey must be removed (BUG-110)")
         else:
             errors.append(f"{rel}: File not found")
 

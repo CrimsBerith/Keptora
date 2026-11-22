@@ -86,8 +86,9 @@ func savePNG(image: NSImage, to url: URL) {
     try? pngData.write(to: url)
 }
 
-let appIconDir = URL(fileURLWithPath: "/Users/khankartal/Desktop/MAC APPS NEARLY FINISHED/Keptora_Phase_5O_Calisan_Xcode_Projesi/Keptora/Resources/Assets.xcassets/AppIcon.appiconset")
-let appStoreDir = URL(fileURLWithPath: "/Users/khankartal/Desktop/MAC APPS NEARLY FINISHED/Keptora_Phase_5O_Calisan_Xcode_Projesi/AppStore/AppIcon")
+let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+let appIconDir = projectRoot.appendingPathComponent("Keptora/Resources/Assets.xcassets/AppIcon.appiconset", isDirectory: true)
+let appStoreDir = projectRoot.appendingPathComponent("AppStore/AppIcon", isDirectory: true)
 try? FileManager.default.createDirectory(at: appStoreDir, withIntermediateDirectories: true)
 
 // 1. Generate master 1024

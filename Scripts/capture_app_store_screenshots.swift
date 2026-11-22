@@ -23,7 +23,8 @@ func renderViewToPNG<V: View>(view: V, size: CGSize, url: URL) {
     print("✓ Rendered: \(url.lastPathComponent) (\(Int(size.width))x\(Int(size.height)))")
 }
 
-let outDir = URL(fileURLWithPath: "/Users/khankartal/Desktop/MAC APPS NEARLY FINISHED/Cullora_Phase_5O_Calisan_Xcode_Projesi/AppStore/Generated/Screenshots/Mac")
+let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+let outDir = projectRoot.appendingPathComponent("AppStore/Generated/Screenshots/Mac", isDirectory: true)
 try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
 let size = CGSize(width: 2880, height: 1800)
