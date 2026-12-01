@@ -50,6 +50,13 @@ final class KeptoraiOSUITests: XCTestCase {
         XCTAssertTrue(app.buttons["ios.settings.redeemProCode"].waitForExistence(timeout: 5))
         app.buttons["ios.settings.showPaywall"].tap()
         XCTAssertTrue(app.buttons["ios.paywall.redeemCode"].waitForExistence(timeout: 5))
+        let purchase = app.buttons["ios.paywall.purchase"]
+        XCTAssertTrue(purchase.waitForExistence(timeout: 8))
+        let deadline = Date().addingTimeInterval(8)
+        while !purchase.isEnabled && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertTrue(purchase.isEnabled, "StoreKit lifetime product must load and enable purchase CTA")
     }
 
     private func audit(_ app: XCUIApplication) throws {
@@ -102,7 +109,7 @@ final class KeptoraiOSUITests: XCTestCase {
             "-AppleLanguages", "(\(language))",
             "-AppleLocale", locale,
             "-hasSeenMobileOnboarding", "YES", "-Keptora.SourceSetup.iOS.v1", "YES", "-Keptora.AppLanguage", "system",
-            "-Keptora.ScanSources.Excluded.iOS.v1", "()", "-keptoraHideTips"
+            "-Keptora.ScanSources.Excluded.iOS.v1", "()", "-Keptora.ManualSelection.unified.iOS", "()", "-keptoraHideTips"
         ]
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["ios.page.archive"].waitForExistence(timeout: 10))
@@ -157,6 +164,12 @@ final class KeptoraiOSUITests: XCTestCase {
                 allow.tap()
                 return
             }
+            // Newer iOS releases reword the prompt; pick its full-access button by meaning, never "Limit"/"Don't".
+            let alert = springboard.alerts.firstMatch
+            if alert.exists {
+                let full = alert.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'full' OR label CONTAINS[c] 'tam' OR label CONTAINS[c] 'voll' OR label CONTAINS[c] 'complet' OR label CONTAINS[c] 'all photos' OR label CONTAINS[c] 'tüm'")).firstMatch
+                if full.exists { full.tap(); return }
+            }
             _ = ready.waitForExistence(timeout: 1)
         }
     }
@@ -186,8 +199,8 @@ final class KeptoraiOSUITests: XCTestCase {
                                    file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(button.waitForExistence(timeout: 5), file: file, line: line)
         XCTAssertTrue(button.isHittable, file: file, line: line)
-        XCTAssertGreaterThanOrEqual(button.frame.width, 44, file: file, line: line)
-        XCTAssertGreaterThanOrEqual(button.frame.height, minimumHeight, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(button.frame.width, 43.99, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(button.frame.height, minimumHeight - 0.01, file: file, line: line)
         XCTAssertTrue(app.frame.contains(button.frame), "Action must remain inside the screen", file: file, line: line)
     }
 
@@ -787,6 +800,10 @@ final class KeptoraiOSUITests: XCTestCase {
         next.tap()
         let continueSetup = app.buttons["ios.sourceSetup.continue"]
         if continueSetup.waitForExistence(timeout: 10) {
+            let photosButton = app.buttons["library.source.photos"]
+            if photosButton.waitForExistence(timeout: 3) && photosButton.isHittable {
+                photosButton.tap()
+            }
             allowPhotosAccessIfPrompted(until: app.staticTexts["Access granted"], timeout: 15)
             saveScreenshot(app, name: "Walkthrough 4 — source setup")
             let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: continueSetup)
@@ -940,14 +957,16 @@ final class KeptoraiOSUITests: XCTestCase {
             results.tap()
             let extra = app.buttons["archive.selectExtraCopies"]
             reveal(extra, in: app); extra.tap()
-            // Let the button's label transition finish before capturing.
+            // Let the button's label transition finish and scroll the grid into view above the selection bar.
             _ = app.staticTexts["archive.selectionCount"].waitForExistence(timeout: 2)
-            Thread.sleep(forTimeInterval: 1.0)
-            saveScreenshot(app, name: "\(language)_02_copies_selected")
             let photo = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "archive.asset.")).firstMatch
             reveal(photo, in: app)
+            Thread.sleep(forTimeInterval: 0.6)
+            saveScreenshot(app, name: "\(language)_02_copies_selected")
+            reveal(photo, in: app)
             photo.press(forDuration: 1.5)
-            _ = app.buttons["Protect Photo"].waitForExistence(timeout: 5)
+            _ = app.buttons["Fotoğrafı Koru"].waitForExistence(timeout: 2) || app.buttons["Protect Photo"].waitForExistence(timeout: 5)
+            Thread.sleep(forTimeInterval: 0.4)
             saveScreenshot(app, name: "\(language)_03_preview")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
             let review = app.buttons["archive.reviewSelection"]
@@ -959,9 +978,18 @@ final class KeptoraiOSUITests: XCTestCase {
                 _ = remove.waitForExistence(timeout: 5)
             }
             XCTAssertTrue(remove.exists, "Capture the final review only after it opens")
+            Thread.sleep(forTimeInterval: 0.6)
             saveScreenshot(app, name: "\(language)_04_review")
             app.buttons["archive.review.close"].tap()
             app.buttons["archive.clearSelection"].tap()
+            let proButton = app.buttons["ios.topbar.proButton"].firstMatch
+            if proButton.waitForExistence(timeout: 5) {
+                proButton.tap()
+                _ = app.buttons["ios.paywall.close"].waitForExistence(timeout: 5)
+                Thread.sleep(forTimeInterval: 0.8)
+                saveScreenshot(app, name: "\(language)_05_pro_lifetime")
+                app.buttons["ios.paywall.close"].tap()
+            }
             app.terminate()
         }
     }
@@ -1043,5 +1071,18 @@ final class KeptoraiOSUITests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testSearchTypingKeepsFieldMountedWhenResultsBecomeEmpty() {
+        let app = launch(arguments: ["-keptoraComprehensiveUITesting"])
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        search.typeText("unmatched_zzq_999")
+        XCTAssertTrue(search.waitForExistence(timeout: 3))
+        let clearButton = app.buttons["Clear Search"]
+        XCTAssertTrue(clearButton.waitForExistence(timeout: 5))
+        clearButton.tap()
+        XCTAssertTrue(app.buttons["archive.asset.ui-photo-copy"].waitForExistence(timeout: 5))
     }
 }

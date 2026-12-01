@@ -411,6 +411,8 @@ final class LibraryWorkflowTests: XCTestCase {
         XCTAssertFalse(SmartLibrarySearchMatcher.matches(asset: travelAlbumPhoto, query: "favori"))
     }
 
+    // PhotoLibrarySourceAdapter is Apple-only; the Linux package build excludes it.
+    #if canImport(Photos)
     func testPhotoLibrarySourceAdapterAlbumCacheInvalidation() async {
         let adapter = PhotoLibrarySourceAdapter()
         let initialCached = await adapter.isAlbumMembershipCached
@@ -419,6 +421,7 @@ final class LibraryWorkflowTests: XCTestCase {
         let afterInvalidate = await adapter.isAlbumMembershipCached
         XCTAssertFalse(afterInvalidate)
     }
+    #endif
 }
 
 private struct WorkflowSource: SourceAdapter {

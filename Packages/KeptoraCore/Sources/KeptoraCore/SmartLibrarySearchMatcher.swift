@@ -43,10 +43,13 @@ public struct SmartLibrarySearchMatcher: Sendable {
 
     private static let travelKeywords: Set<String> = [
         "gezi", "tatil", "seyahat", "yolculuk", "tur", "travel", "trip",
-        "vacation", "holiday", "tour", "voyage", "journey", "kamping",
-        "summer", "yaz", "gezisi", "tatili", "geziler", "turlar", "rota",
-        "otel", "hotel", "resort", "plaj", "beach", "sahil", "havalimani", "airport"
+        "vacation", "holiday", "tour", "voyage", "journey",
+        "gezisi", "tatili", "geziler", "turlar", "rota"
     ]
+
+    private static let travelContextKeywords: Set<String> = travelKeywords.union([
+        "kamping", "summer", "yaz", "otel", "hotel", "resort", "plaj", "beach", "sahil", "havalimani", "airport"
+    ])
 
     public struct DestinationArea: Sendable {
         public let name: String
@@ -303,24 +306,23 @@ public struct SmartLibrarySearchMatcher: Sendable {
 
     /// Turkish-locale aware character normalization and case folding (NFC + NFD safe).
     public static func normalizeTurkishAware(_ text: String) -> String {
-        text.precomposedStringWithCanonicalMapping
-            .replacingOccurrences(of: "İ", with: "i")
-            .replacingOccurrences(of: "I", with: "i")
-            .replacingOccurrences(of: "ı", with: "i")
-            .replacingOccurrences(of: "Ğ", with: "g")
-            .replacingOccurrences(of: "ğ", with: "g")
-            .replacingOccurrences(of: "Ü", with: "u")
-            .replacingOccurrences(of: "ü", with: "u")
-            .replacingOccurrences(of: "Ş", with: "s")
-            .replacingOccurrences(of: "ş", with: "s")
-            .replacingOccurrences(of: "Ö", with: "o")
-            .replacingOccurrences(of: "ö", with: "o")
-            .replacingOccurrences(of: "Ç", with: "c")
-            .replacingOccurrences(of: "ç", with: "c")
+        let mapped = String(text.precomposedStringWithCanonicalMapping.map { turkishFoldMap[$0] ?? $0 })
+        return mapped
             .lowercased(with: turkishLocale)
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: turkishLocale)
             .replacingOccurrences(of: "\u{0307}", with: "")
     }
+
+    /// Single-character Turkish fold pairs, applied before locale-aware lowercasing so that
+    /// dotted/dotless I behave like the rest of the Turkish alphabet regardless of host locale.
+    private static let turkishFoldMap: [Character: Character] = [
+        "İ": "i", "I": "i", "ı": "i",
+        "Ğ": "g", "ğ": "g",
+        "Ü": "u", "ü": "u",
+        "Ş": "s", "ş": "s",
+        "Ö": "o", "ö": "o",
+        "Ç": "c", "ç": "c"
+    ]
 
     /// Tokenizes query into distinct search terms.
     public static func tokenize(_ query: String) -> [String] {
@@ -409,7 +411,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
             if seasonMonths[token]?.contains(month) == true {
                 return true
             }
-            if token == "\(day)", tokenCount == 1 {
+            if token == "\(day)" && (tokenCount == 1 || (day >= 1 && day <= 31)) {
                 return true
             }
         }
@@ -449,12 +451,12 @@ public struct SmartLibrarySearchMatcher: Sendable {
         }
 
         // 8. Semantic Trip & Travel ("gezi", "tatil", "seyahat", "travel", "trip")
-        if travelKeywords.contains(where: { matchesKeyword(token, $0) }) {
+        if travelContextKeywords.contains(where: { matchesKeyword(token, $0) }) {
             // Check album titles for travel keywords or popular vacation destinations
             if let albums = asset.context?.albums {
                 for album in albums {
                     let albumNorm = normalize(album.title)
-                    if travelKeywords.contains(where: { albumNorm.contains($0) }) {
+                    if travelContextKeywords.contains(where: { albumNorm.contains($0) }) {
                         return true
                     }
                     if popularTravelDestinations.contains(where: { albumNorm.contains($0) }) {
@@ -465,12 +467,12 @@ public struct SmartLibrarySearchMatcher: Sendable {
             // Check folder path
             if case .file(let url) = asset.reference {
                 let pathNorm = normalize(url.path)
-                if travelKeywords.contains(where: { pathNorm.contains($0) }) {
+                if travelContextKeywords.contains(where: { pathNorm.contains($0) }) {
                     return true
                 }
             }
             // Check if GPS coordinates fall in recognized travel destinations (Antalya, Bodrum, Rome, Paris, Cappadocia, etc.)
-            if let location = asset.context?.location {
+            if travelKeywords.contains(where: { matchesKeyword(token, $0) }), let location = asset.context?.location {
                 let isNullIsland = abs(location.latitude) < 0.0001 && abs(location.longitude) < 0.0001
                 if !isNullIsland {
                     for dest in destinationAreas where dest.isTravelDestination {

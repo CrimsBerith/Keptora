@@ -15,13 +15,14 @@ struct MobilePaywallView: View {
                     VStack(spacing: 24) {
                         Image("paywall_hero")
                             .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: 220)
+                            .aspectRatio(1.5, contentMode: .fit)
+                            .frame(maxWidth: 330)
                             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                             .overlay {
                                 RoundedRectangle(cornerRadius: 26, style: .continuous)
                                     .stroke(MobileKeptoraDesign.borderGradient, lineWidth: 1)
                             }
+                            .frame(maxWidth: .infinity)
                             .shadow(color: reduceTransparency ? .clear : MobileKeptoraDesign.accentGlow, radius: 20, y: 8)
                             .accessibilityHidden(true)
 
@@ -42,30 +43,10 @@ struct MobilePaywallView: View {
                                 .font(.callout)
                                 .foregroundStyle(MobileKeptoraDesign.ink)
                         }
-                        .keptoraPanel(tint: Color(uiColor: .secondarySystemGroupedBackground))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .keptoraPanel(tint: MobileKeptoraDesign.violet)
 
                         VStack(spacing: 14) {
-                            Button {
-                                Task { await purchase.purchase() }
-                            } label: {
-                                Group {
-                                    if purchase.isWorking {
-                                        ProgressView().tint(.white)
-                                    } else if purchase.isUnlocked {
-                                        Text("Purchased")
-                                    } else if let product = purchase.product {
-                                        Text(L10n.format("Unlock for %@", product.displayPrice))
-                                    } else {
-                                        Text("Product unavailable")
-                                    }
-                                }
-                                .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(MobilePrimaryButtonStyle())
-                            .modifier(MobilePaywallShimmer(isEnabled: !purchase.isUnlocked && !purchase.isWorking && purchase.product != nil))
-                            .disabled(purchase.product == nil || purchase.isWorking || purchase.isUnlocked)
-                            .accessibilityIdentifier("ios.paywall.purchase")
-
                             if purchase.product == nil && !purchase.isUnlocked {
                                 Button(L10n.tr("Retry Loading Product")) {
                                     Task { await purchase.refresh() }
@@ -113,6 +94,40 @@ struct MobilePaywallView: View {
                     .padding(22)
                 }
             }
+            // The purchase button stays on screen at every text size instead of below the fold.
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    Task { await purchase.purchase() }
+                } label: {
+                    Group {
+                        if purchase.isWorking {
+                            ProgressView().tint(.white)
+                        } else if purchase.isUnlocked {
+                            Text("Purchased")
+                        } else if let product = purchase.product {
+                            Text(L10n.format("Unlock for %@", product.displayPrice))
+                        } else {
+                            Text("Product unavailable")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(MobilePrimaryButtonStyle())
+                .modifier(MobilePaywallShimmer(isEnabled: !purchase.isUnlocked && !purchase.isWorking && purchase.product != nil))
+                .disabled(purchase.product == nil || purchase.isWorking || purchase.isUnlocked)
+                .accessibilityIdentifier("ios.paywall.purchase")
+                .padding(.horizontal, 22)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+                .background {
+                    if reduceTransparency || MobileDeviceProfile.prefersReducedEffects {
+                        Color(uiColor: .systemBackground).ignoresSafeArea()
+                    } else {
+                        Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
+                    }
+                }
+                .overlay(alignment: .top) { Divider() }
+            }
             .navigationTitle("Keptora Pro")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -128,6 +143,9 @@ struct MobilePaywallView: View {
             }
             .onChange(of: purchase.isUnlocked) { _, unlocked in
                 if unlocked { dismiss() }
+            }
+            .onDisappear {
+                purchase.clearCancelledStatusIfLocked()
             }
             .task {
                 if purchase.product == nil {
@@ -180,30 +198,40 @@ struct MobilePaywallView: View {
 
 private struct MobilePaywallShimmer: ViewModifier {
     @State private var phase: CGFloat = -1.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var isEnabled: Bool
+
+    /// A looping animation keeps the GPU busy; skipped for Reduce Motion and on older iPhones.
+    private var animates: Bool { isEnabled && !reduceMotion && !MobileDeviceProfile.prefersReducedEffects }
 
     func body(content: Content) -> some View {
         content
             .overlay {
-                if isEnabled {
+                if animates {
                     GeometryReader { geo in
                         LinearGradient(
                             colors: [.clear, Color.white.opacity(0.24), .clear],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                            startPoint: .leading,
+                            endPoint: .trailing
                         )
+                        .frame(width: 90, height: geo.size.height * 2)
                         .rotationEffect(.degrees(25))
-                        .offset(x: phase * (geo.size.width + 120))
+                        .position(x: phase * (geo.size.width + 160) - 80, y: geo.size.height / 2)
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .allowsHitTesting(false)
                 }
             }
-            .onAppear {
-                guard isEnabled else { return }
-                withAnimation(.linear(duration: 2.4).repeatForever(autoreverses: false).delay(0.6)) {
-                    phase = 1.6
-                }
-            }
+            .onAppear { start() }
+            // The product often loads after the sheet appears.
+            .onChange(of: animates) { _, _ in start() }
+    }
+
+    private func start() {
+        guard animates else { phase = -1.0; return }
+        phase = -1.0
+        withAnimation(.linear(duration: 2.4).repeatForever(autoreverses: false).delay(0.6)) {
+            phase = 1.6
+        }
     }
 }

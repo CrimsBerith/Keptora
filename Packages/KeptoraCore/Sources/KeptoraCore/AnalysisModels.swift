@@ -2,9 +2,15 @@ import Foundation
 
 public enum MediaAnalysisVersion {
     public static let exact = "exact-library-v3"
-    public static let visual = "visual-fit-v3-vision1"
+    public static var visual: String {
+        if #available(macOS 14.0, iOS 17.0, *) { return "visual-fit-v4-vision2" }
+        return "visual-fit-v3-vision1"
+    }
     public static let quality = "quality-luma-v3"
-    public static let video = "video-frame-prints-v1-vision1-320px"
+    public static var video: String {
+        if #available(macOS 14.0, iOS 17.0, *) { return "video-frame-prints-v2-vision2-320px" }
+        return "video-frame-prints-v1-vision1-320px"
+    }
 }
 public struct AnalysisWorkMetrics: Codable, Sendable {
     public var decodedPreviews = 0
@@ -96,10 +102,15 @@ public enum MediaRevisionPolicy {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         var revision = asset.with(sourceID: "", requiresNetwork: false)
         if stripNonIntrinsic {
+            var strippedContext = revision.context
+            if strippedContext != nil {
+                strippedContext?.albums = []
+            }
             revision = revision.with(
                 byteCount: .some(nil),
                 isFavorite: false,
-                hasAlbumMembership: false
+                hasAlbumMembership: false,
+                context: .some(strippedContext)
             )
         }
         // An overlapping root is a route, not a different content revision.
@@ -205,12 +216,43 @@ public enum LibraryQualityFilter: String, Codable, CaseIterable, Sendable, Ident
     }
 }
 
+/// Memo for `LibraryReviewDecisions` group digests. Keyed by the full asset list, so a changed
+/// asset (new size, date or file revision) is a different key and gets a fresh digest.
+final class ReviewRevisionMemo: @unchecked Sendable {
+    static let current = ReviewRevisionMemo()
+    private struct Key: Hashable {
+        let assets: [UniversalMediaAsset]
+        let legacy: Bool
+    }
+    private let lock = NSLock()
+    private var values: [Key: String] = [:]
+    private let limit = 8_192
+
+    func value(for assets: [UniversalMediaAsset], legacy: Bool, compute: () -> String) -> String {
+        let key = Key(assets: assets, legacy: legacy)
+        lock.lock()
+        if let cached = values[key] { lock.unlock(); return cached }
+        lock.unlock()
+        let value = compute()
+        lock.lock()
+        if values.count >= limit { values.removeAll(keepingCapacity: true) }
+        values[key] = value
+        lock.unlock()
+        return value
+    }
+}
+
 public struct LibraryReviewDecisions: Codable, Equatable, Sendable {
     private struct Choice: Codable, Equatable, Sendable { let keeperID: String; let revision: String }
     private var choices: [String: Choice] = [:]
     public private(set) var protectedIDs: Set<String> = []
     public init() {}
     private func revision(_ group: LibraryReviewGroup) -> String {
+        // Keeper lookups run for every group on every gallery redraw; the digest only depends on
+        // the group's assets, so each distinct asset list is encoded once.
+        ReviewRevisionMemo.current.value(for: group.assets, legacy: false) { Self.computeRevision(group) }
+    }
+    private static func computeRevision(_ group: LibraryReviewGroup) -> String {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let assets = group.assets.map { asset -> UniversalMediaAsset in
             if case .file = asset.reference {
@@ -223,8 +265,10 @@ public struct LibraryReviewDecisions: Codable, Equatable, Sendable {
     private func matches(_ choice: Choice, group: LibraryReviewGroup) -> Bool {
         if choice.revision == revision(group) { return true }
         // Read pre-migration decisions only against their exact original snapshot.
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        let legacy = StableDigest.fnv1a64((try? encoder.encode(group.assets.sorted { $0.id < $1.id }).base64EncodedString()) ?? "")
+        let legacy = ReviewRevisionMemo.current.value(for: group.assets, legacy: true) {
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            return StableDigest.fnv1a64((try? encoder.encode(group.assets.sorted { $0.id < $1.id }).base64EncodedString()) ?? "")
+        }
         return choice.revision == legacy
     }
     public mutating func migrateProtectedIDs(_ mapping: [String: String]) {

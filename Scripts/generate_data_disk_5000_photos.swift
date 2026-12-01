@@ -3,7 +3,10 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-let outDir = URL(fileURLWithPath: "/Volumes/DATA/Cullora_Phase_5O_Calisan_Xcode_Projesi/keptora_5000_photos_corpus")
+let outDir = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent() // Scripts
+    .deletingLastPathComponent() // project root
+    .appendingPathComponent("keptora_5000_photos_corpus")
 try? FileManager.default.removeItem(at: outDir)
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
@@ -56,7 +59,7 @@ for i in 0..<500 {
     templates.append(makeJPEG(width: w, height: h, seed: i, title: "Template_\(i)"))
 }
 
-print("Writing 5,000 files to /Volumes/DATA/keptora_5000_photos_corpus...")
+print("Writing 5,000 files to \(outDir.path)...")
 let baseDate = Date().addingTimeInterval(-86400 * 30) // 30 days ago
 
 for i in 0..<5000 {
@@ -93,6 +96,6 @@ let totalMB = (try? FileManager.default.contentsOfDirectory(at: outDir, includin
     .compactMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }
     .reduce(0, +)) ?? 0
 
-print(String(format: "✓ 5,000 photos created successfully on /Volumes/DATA/keptora_5000_photos_corpus"))
+print(String(format: "✓ 5,000 photos created successfully on \(outDir.path)"))
 print(String(format: "✓ Total Size: %.2f MB", Double(totalMB) / (1024 * 1024)))
 print(String(format: "✓ Generation Duration: %.2f seconds (%.0f photos/sec)", elapsed, 5000.0 / elapsed))

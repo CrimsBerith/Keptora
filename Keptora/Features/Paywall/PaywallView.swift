@@ -14,12 +14,12 @@ struct PaywallView: View {
 
             VStack(spacing: 0) {
                 ScrollView {
-                    VStack(spacing: 20) {
+                    VStack(spacing: 16) {
                         // Hero illustration
                         Image("paywall_hero")
                             .resizable()
-                            .scaledToFit()
-                            .frame(width: 320)
+                            .aspectRatio(1.5, contentMode: .fit)
+                            .frame(width: 280)
                             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                             .overlay {
                                 RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -30,7 +30,7 @@ struct PaywallView: View {
                             .accessibilityHidden(true)
 
                         // Headline
-                        VStack(spacing: 8) {
+                        VStack(spacing: 6) {
                             Text(store.paywallReason.titleKey)
                                 .font(KeptoraDesign.titleFont)
                             Text(store.paywallReason.detailKey)
@@ -47,12 +47,12 @@ struct PaywallView: View {
                             .foregroundStyle(KeptoraDesign.secondaryInk)
 
                         // Feature list
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 12) {
                             // What Pro actually unlocks: suggested batch selection beyond the first 100 items.
                             feature("Select suggestions in bulk without the 100-item limit", image: "infinity")
                             Text("Manual selection, privacy and recovery are available without Pro.").font(.callout).foregroundStyle(KeptoraDesign.secondaryInk)
                         }
-                        .padding(20)
+                        .padding(18)
                         .frame(maxWidth: 590, alignment: .leading)
                         .keptoraGlass(cornerRadius: KeptoraDesign.cardRadius, tint: KeptoraDesign.violet)
 
@@ -79,19 +79,21 @@ struct PaywallView: View {
                                 .frame(maxWidth: 590)
                         }
                     }
-                    .padding(28)
+                    .padding(24)
                 }
 
                 Divider()
 
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 12) {
-                        Link(destination: AppStoreConfiguration.privacyPolicyURL) { Text("Privacy Policy").font(.caption).frame(minHeight: 32).contentShape(Rectangle()) }
-                        Link(destination: AppStoreConfiguration.termsOfUseURL) { Text("Terms of Use").font(.caption).frame(minHeight: 32).contentShape(Rectangle()) }
-                    }
+                VStack(alignment: .leading, spacing: 10) {
+                    // Longer languages (and Retry Loading) do not fit on one line at the minimum width: wrap instead of clipping.
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) { secondaryActions; Spacer(minLength: 12); purchaseButton }
-                        VStack(alignment: .leading, spacing: 8) { secondaryActions; purchaseButton }
+                        HStack(spacing: 12) { legalLinks; Spacer(minLength: 12); secondaryUtilityActions }
+                        VStack(alignment: .leading, spacing: 8) { HStack(spacing: 12) { legalLinks }; secondaryUtilityActions }
+                    }
+                    HStack(spacing: 12) {
+                        Button("Maybe Later") { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("mac.paywall.close")
+                        Spacer(minLength: 12)
+                        purchaseButton
                     }
                 }.controlSize(.large)
                 .padding(18)
@@ -131,31 +133,34 @@ struct PaywallView: View {
             .accessibilityLabel("Close")
             .accessibilityIdentifier("mac.paywall.dismiss")
         }
-        .frame(minWidth: 540, idealWidth: 640, minHeight: 480, idealHeight: 580)
+        .frame(minWidth: 580, idealWidth: 660, minHeight: 580, idealHeight: 700)
         .task { if store.lifetimeProduct == nil { await store.refresh() } }
+        .keptoraOnChange(of: store.isLifetimeUnlocked) { unlocked in
+            if unlocked { dismiss() }
+        }
         .modifier(MacOfferCodeRedemptionModifier(isPresented: $isRedeemingOfferCode) { result in
             Task { await store.completeOfferCodeRedemption(result) }
         })
     }
-    private var secondaryActions: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { secondaryButtons }
-            VStack(alignment: .leading, spacing: 8) { secondaryButtons }
-        }
+    @ViewBuilder private var legalLinks: some View {
+        Link(destination: AppStoreConfiguration.privacyPolicyURL) { Text("Privacy Policy").font(.caption).frame(minHeight: 28).contentShape(Rectangle()) }
+        Link(destination: AppStoreConfiguration.termsOfUseURL) { Text("Terms of Use").font(.caption).frame(minHeight: 28).contentShape(Rectangle()) }
     }
-    @ViewBuilder private var secondaryButtons: some View {
-        Button("Maybe Later") { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("mac.paywall.close")
-        if store.lifetimeProduct == nil && !store.isLifetimeUnlocked {
-            Button("Retry Loading") { Task { await store.refresh() } }.disabled(store.isWorking).accessibilityIdentifier("mac.paywall.retry")
+    @ViewBuilder private var secondaryUtilityActions: some View {
+        HStack(spacing: 10) {
+            if store.lifetimeProduct == nil && !store.isLifetimeUnlocked {
+                Button("Retry Loading") { Task { await store.refresh() } }.disabled(store.isWorking).accessibilityIdentifier("mac.paywall.retry")
+            }
+            if #available(macOS 15.0, *) {
+                Button("Redeem Pro Code") { isRedeemingOfferCode = true }
+                    .accessibilityIdentifier("mac.paywall.redeemCode")
+            } else {
+                Text("On macOS 13–14, redeem on an iPhone, then restore purchases here.")
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Restore Purchases") { Task { await store.restorePurchases() } }.disabled(store.isWorking)
         }
-        if #available(macOS 15.0, *) {
-            Button("Redeem Pro Code") { isRedeemingOfferCode = true }
-                .accessibilityIdentifier("mac.paywall.redeemCode")
-        } else {
-            Text("On macOS 13–14, redeem on an iPhone or iPad, then restore purchases here.")
-                .font(.caption)
-        }
-        Button("Restore Purchases") { Task { await store.restorePurchases() } }.disabled(store.isWorking)
     }
     private var purchaseButton: some View {
         Button { Task { await store.purchaseLifetime() } } label: {

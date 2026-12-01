@@ -10,6 +10,7 @@ let portableSources = [
     "AnalysisModels.swift",
     "AppLanguage.swift",
     "AppStorageKeys.swift",
+    "BurstSequenceAnalyzer.swift",
     "ExactGrouping.swift",
     "FolderQuarantineExecutor.swift",
     "LaunchArguments.swift",

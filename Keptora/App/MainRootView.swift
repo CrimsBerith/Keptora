@@ -29,20 +29,24 @@ struct MainRootView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 6)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    sidebarSection("Library", routes: libraryRoutes)
-                    sidebarSection("Smart Cleanup", routes: cleanupRoutes)
-                    sidebarSection("Activity", routes: activityRoutes)
-
-                    Spacer(minLength: 0)
+                // Scrolls when the window is short or text is large, so no route falls off the bottom.
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        sidebarSection("Library", routes: libraryRoutes)
+                        sidebarSection("Smart Cleanup", routes: cleanupRoutes)
+                        sidebarSection("Activity", routes: activityRoutes)
+                    }
+                    .padding(.top, 4)
+                    .padding(.bottom, 12)
+                    .padding(.horizontal, 9)
                 }
-                .padding(.top, 4)
-                .padding(.horizontal, 9)
             }
             .background(KeptoraSidebarBackdrop())
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Workspace")
-            .navigationSplitViewColumnWidth(min: 184, ideal: 208, max: 232)
+            // Wide enough for Turkish/German/French titles next to a count badge ("İnceleme Gerektiriyor 3").
+            // The minimum also lifts sidebars saved at the old, narrower width.
+            .navigationSplitViewColumnWidth(min: 232, ideal: 244, max: 300)
         } detail: {
             ZStack {
                 KeptoraBackdrop()
@@ -96,8 +100,17 @@ struct MainRootView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Keptora")
         .accessibilityIdentifier("keptora.root")
-        .sheet(isPresented: store.paywallBinding(for: .main)) {
+        .sheet(isPresented: store.paywallBinding(for: .main), onDismiss: {
+            if !store.isLifetimeUnlocked {
+                archive.clearPendingAuthorizedSelection()
+            }
+        }) {
             PaywallView().environmentObject(store)
+        }
+        .keptoraOnChange(of: store.isLifetimeUnlocked) { unlocked in
+            if unlocked {
+                archive.completePendingAuthorizedSelection()
+            }
         }
         .sheet(isPresented: $showSourceSetup) {
             MacSourceSetupView(isStartupSetup: true).environmentObject(archive)
@@ -173,7 +186,7 @@ struct MainRootView: View {
         return Button {
             withAnimation(reduceMotion ? nil : KeptoraDesign.animFast) { navigation.selectedRoute = route }
         } label: {
-            HStack(spacing: 11) {
+            HStack(spacing: 9) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(isSelected
@@ -189,16 +202,16 @@ struct MainRootView: View {
                     .font(.system(.body, design: .rounded).weight(isSelected ? .semibold : .medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                Spacer()
+                    .minimumScaleFactor(0.75)
+                Spacer(minLength: 4)
                 if let count = routeBadgeCount(route) {
                     Text(verbatim: "\(count)")
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundStyle(isSelected ? Color.white : KeptoraDesign.secondaryInk)
+                        .foregroundStyle(isSelected ? KeptoraDesign.accent : KeptoraDesign.secondaryInk)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
                         .background(
-                            isSelected ? Color.white.opacity(0.2) : Color.primary.opacity(0.06),
+                            isSelected ? KeptoraDesign.accent.opacity(colorScheme == .dark ? 0.28 : 0.14) : Color.primary.opacity(0.06),
                             in: Capsule()
                         )
                 }
@@ -283,7 +296,10 @@ struct MainRootView: View {
         switch route {
         case .archive:
             archive.galleryContext.finding = .all
+            archive.galleryContext.quality = .all
             archive.galleryContext.media = 0
+            archive.galleryContext.albumID = ""
+            archive.filterScopeMessage = nil
             archive.contextChanged()
         case .exact:
             archive.openFinding(.copies)
@@ -295,11 +311,17 @@ struct MainRootView: View {
             archive.galleryContext.search = ""
             archive.galleryContext.media = 0
             archive.galleryContext.finding = .all
+            archive.galleryContext.quality = .all
+            archive.galleryContext.albumID = ""
+            archive.filterScopeMessage = nil
             archive.contextChanged()
         case .videos:
             archive.galleryContext.search = ""
             archive.galleryContext.media = 2
             archive.galleryContext.finding = .all
+            archive.galleryContext.quality = .all
+            archive.galleryContext.albumID = ""
+            archive.filterScopeMessage = nil
             archive.contextChanged()
         case .review:
             archive.openFinding(.review)

@@ -20,30 +20,20 @@ struct MacSettingsView: View {
         Form {
             Section("Keptora Pro") {
                 LabeledContent("Status") {
-                    Text(store.isLifetimeUnlocked ? LocalizedStringKey("Lifetime unlocked") : LocalizedStringKey("Free version active"))
-                }
-                HStack {
-                    if !store.isLifetimeUnlocked {
-                        Button {
-                            store.presentPaywall(.settings, host: .settings)
-                        } label: {
-                            Label("View Keptora Pro", systemImage: "sparkles")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(KeptoraDesign.accentFill)
-                        .accessibilityIdentifier("mac.settings.showPaywall")
-                    }
-                    if #available(macOS 15.0, *) {
-                        Button("Redeem Pro Code") { isRedeemingOfferCode = true }
-                            .accessibilityIdentifier("mac.settings.redeemProCode")
+                    if store.isLifetimeUnlocked {
+                        Label("Lifetime unlocked", systemImage: "checkmark.seal.fill")
+                            .foregroundStyle(KeptoraDesign.success)
                     } else {
-                        Text("On macOS 13–14, redeem on an iPhone or iPad, then restore purchases here.")
-                            .font(.footnote)
-                            .foregroundStyle(KeptoraDesign.secondaryInk)
+                        Text("Free version active")
                     }
-                    Button("Restore Purchases") { Task { await store.restorePurchases() } }
-                        .disabled(store.isWorking)
-                        .accessibilityIdentifier("mac.settings.restorePurchases")
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        proSettingsButtons
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        proSettingsButtons
+                    }
                 }
                 if let status = store.statusMessage {
                     Text(status).font(.footnote).foregroundStyle(KeptoraDesign.secondaryInk)
@@ -111,5 +101,31 @@ struct MacSettingsView: View {
         .modifier(MacOfferCodeRedemptionModifier(isPresented: $isRedeemingOfferCode) { result in
             Task { await store.completeOfferCodeRedemption(result) }
         })
+    }
+
+    @ViewBuilder
+    private var proSettingsButtons: some View {
+        if !store.isLifetimeUnlocked {
+            Button {
+                store.presentPaywall(.settings, host: .settings)
+            } label: {
+                Label("View Keptora Pro", systemImage: "sparkles")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(KeptoraDesign.accentFill)
+            .accessibilityIdentifier("mac.settings.showPaywall")
+
+            if #available(macOS 15.0, *) {
+                Button("Redeem Pro Code") { isRedeemingOfferCode = true }
+                    .accessibilityIdentifier("mac.settings.redeemProCode")
+            } else {
+                Text("On macOS 13–14, redeem on an iPhone, then restore purchases here.")
+                    .font(.footnote)
+                    .foregroundStyle(KeptoraDesign.secondaryInk)
+            }
+        }
+        Button("Restore Purchases") { Task { await store.restorePurchases() } }
+            .disabled(store.isWorking)
+            .accessibilityIdentifier("mac.settings.restorePurchases")
     }
 }

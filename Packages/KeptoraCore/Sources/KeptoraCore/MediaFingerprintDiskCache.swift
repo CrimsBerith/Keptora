@@ -491,6 +491,7 @@ extension MediaFingerprintDiskCache {
         public let exposureScore: Float?
         public let compositeScore: Float?
         public var quality: QualityAssessment? = nil
+        public var fingerprintAlgorithm: String? = nil
         public let timestamp: TimeInterval
 
         public init(
@@ -502,6 +503,7 @@ extension MediaFingerprintDiskCache {
             sharpnessScore: Float? = nil,
             exposureScore: Float? = nil,
             compositeScore: Float? = nil,
+            fingerprintAlgorithm: String? = nil,
             timestamp: TimeInterval = Date().timeIntervalSince1970
         ) {
             self.assetID = assetID
@@ -512,6 +514,7 @@ extension MediaFingerprintDiskCache {
             self.sharpnessScore = sharpnessScore
             self.exposureScore = exposureScore
             self.compositeScore = compositeScore
+            self.fingerprintAlgorithm = fingerprintAlgorithm
             self.timestamp = timestamp
         }
 
@@ -519,7 +522,7 @@ extension MediaFingerprintDiskCache {
         func with(featurePrintData data: Data?) -> CacheEntry {
             var copy = CacheEntry(assetID: assetID, digest: digest, byteCount: byteCount, coarseHash: coarseHash,
                                   featurePrintData: data, sharpnessScore: sharpnessScore, exposureScore: exposureScore,
-                                  compositeScore: compositeScore, timestamp: timestamp)
+                                  compositeScore: compositeScore, fingerprintAlgorithm: fingerprintAlgorithm, timestamp: timestamp)
             copy.quality = quality
             return copy
         }

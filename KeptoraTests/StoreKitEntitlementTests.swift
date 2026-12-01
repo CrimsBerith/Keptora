@@ -54,7 +54,19 @@ final class StoreKitEntitlementTests: XCTestCase {
             try await Task.sleep(nanoseconds: 500_000_000)
             _ = try session.buyProduct(productIdentifier: id)
         }
-        try await AppStore.sync()
+        // SKTestSession records the transaction locally; `AppStore.sync()` right after a test
+        // purchase can block indefinitely in the test host, so it is not called here.
+    }
+
+    /// StoreKit test transactions reach `Transaction.currentEntitlements` asynchronously.
+    /// Refresh until the expected state arrives (or a short timeout passes).
+    private func settle(_ controller: StoreEntitlementController, unlocked expected: Bool, timeout: TimeInterval = 5) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        await controller.refresh()
+        while controller.isLifetimeUnlocked != expected, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            await controller.refresh()
+        }
     }
 
     func testProductLoadingAndConfiguration() async {
@@ -79,8 +91,7 @@ final class StoreKitEntitlementTests: XCTestCase {
 
         // Simulate successful purchase via StoreKit test session
         try await buyLifetimeProduct()
-        try await AppStore.sync()
-        await controller.refresh()
+        await settle(controller, unlocked: true)
 
         XCTAssertTrue(controller.isLifetimeUnlocked)
         XCTAssertTrue(controller.accessPolicy.isLifetimeUnlocked)
@@ -116,12 +127,12 @@ final class StoreKitEntitlementTests: XCTestCase {
         try await buyLifetimeProduct()
 
         let controller = StoreEntitlementController(defaults: defaults)
-        await controller.refresh()
+        await settle(controller, unlocked: true)
         XCTAssertTrue(controller.isLifetimeUnlocked)
         XCTAssertTrue(controller.accessPolicy.isLifetimeUnlocked)
 
         // Refresh again; entitlement must remain unlocked
-        await controller.refresh()
+        await settle(controller, unlocked: true)
         XCTAssertTrue(controller.isLifetimeUnlocked)
         XCTAssertTrue(controller.accessPolicy.isLifetimeUnlocked)
     }
@@ -135,5 +146,100 @@ final class StoreKitEntitlementTests: XCTestCase {
         // Retry refresh clears the error state
         await controller.refresh()
         XCTAssertNil(controller.statusMessage)
+    }
+
+    func testRevokedPurchaseClearsLifetimeAccess() async throws {
+        let controller = StoreEntitlementController(defaults: defaults)
+        await controller.refresh()
+        try await buyLifetimeProduct()
+        await settle(controller, unlocked: true)
+        XCTAssertTrue(controller.isLifetimeUnlocked)
+
+        let transaction = try XCTUnwrap(
+            session.allTransactions().first { $0.productIdentifier == AppStoreConfiguration.defaultLifetimeProductID }
+        )
+        try session.refundTransaction(identifier: transaction.identifier)
+        await settle(controller, unlocked: false)
+
+        XCTAssertFalse(controller.isLifetimeUnlocked)
+        XCTAssertFalse(controller.accessPolicy.isLifetimeUnlocked)
+    }
+
+    func testPendingAuthorizedSelectionCompletesUponLifetimeUnlock() async throws {
+        let controller = StoreEntitlementController(defaults: defaults)
+        await settle(controller, unlocked: false)
+        XCTAssertFalse(controller.isLifetimeUnlocked)
+
+        let model = MacArchiveModel(persistentSession: false)
+        model.authorizeSuggestions = { identifiers in
+            let ids = identifiers.map { AssetID(rawValue: $0) }
+            guard controller.authorizeReviews(ids) else { return false }
+            controller.recordReviews(ids)
+            return true
+        }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mac-pro-test-\(UUID().uuidString)", isDirectory: true)
+        var allAssets: [UniversalMediaAsset] = []
+        var groups: [UniversalExactGroup] = []
+        let candidateCount = AccessPolicy.freeReviewLimit + 5
+        for index in 0..<candidateCount {
+            let keeper = UniversalMediaAsset(
+                id: "mac-k-\(index)",
+                sourceID: "mac-test",
+                reference: .file(root.appendingPathComponent("k_\(index).jpg")),
+                displayName: "k_\(index).jpg",
+                mediaKind: .image,
+                byteCount: 1024,
+                pixelWidth: 100,
+                pixelHeight: 100
+            )
+            let copy = UniversalMediaAsset(
+                id: "mac-c-\(index)",
+                sourceID: "mac-test",
+                reference: .file(root.appendingPathComponent("c_\(index).jpg")),
+                displayName: "c_\(index).jpg",
+                mediaKind: .image,
+                byteCount: 1024,
+                pixelWidth: 100,
+                pixelHeight: 100
+            )
+            allAssets.append(keeper)
+            allAssets.append(copy)
+            groups.append(UniversalExactGroup(digest: "mac-digest-\(index)", assets: [keeper, copy], keeperID: keeper.id))
+        }
+        model.assets = allAssets
+        model.exact = groups
+
+        // Exceeding 100 free reviews opens Paywall and defers selection.
+        model.selectAllSuggestions()
+        XCTAssertTrue(controller.isShowingPaywall)
+        XCTAssertTrue(model.selection.isEmpty)
+
+        // StoreKit purchase unlocks Pro, closes Paywall, and completes the deferred bulk selection.
+        try await buyLifetimeProduct()
+        await settle(controller, unlocked: true)
+        XCTAssertTrue(controller.isLifetimeUnlocked)
+        model.completePendingAuthorizedSelection()
+
+        XCTAssertEqual(model.selection.count, candidateCount)
+    }
+
+    func testOfferCodeRedemptionAndConcurrentRefreshCoalescing() async throws {
+        let controller = StoreEntitlementController(defaults: defaults)
+        async let first: Void = controller.refresh()
+        async let second: Void = controller.refresh()
+        _ = await (first, second)
+        XCTAssertNotNil(controller.lifetimeProduct)
+        XCTAssertFalse(controller.isWorking)
+
+        await controller.completeOfferCodeRedemption(.failure(NSError(domain: "SKTest", code: 2, userInfo: [NSLocalizedDescriptionKey: "Offer expired."])))
+        XCTAssertEqual(controller.statusMessage, "Offer expired.")
+
+        controller.presentPaywall(.settings, host: .settings)
+        XCTAssertTrue(controller.isShowingPaywall)
+        try await buyLifetimeProduct()
+        await controller.completeOfferCodeRedemption(.success(()))
+        XCTAssertTrue(controller.isLifetimeUnlocked)
+        XCTAssertFalse(controller.isShowingPaywall)
     }
 }

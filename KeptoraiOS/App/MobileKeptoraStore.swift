@@ -58,8 +58,11 @@ final class MobileBackgroundTaskHandle {
     }
 
     deinit {
-        if identifier != .invalid {
-            UIApplication.shared.endBackgroundTask(identifier)
+        let taskID = identifier.rawValue
+        if taskID != UIBackgroundTaskIdentifier.invalid.rawValue {
+            Task { @MainActor in
+                UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: taskID))
+            }
         }
     }
 }
@@ -141,8 +144,21 @@ final class MobileKeptoraStore: ObservableObject {
     }
     private func invalidateScope() {
         cachedScopedAssets = nil
+        cachedScopedAssetIDs = nil
         cachedAlbums = nil
+        cachedLibrarySelection = nil
+        invalidateDerivedResults()
         bumpGalleryRevisionForAnalysis()
+    }
+    /// Results derived from analysis, decisions and scope. Screens read them on every redraw
+    /// (several times a second during a scan), so each is built once per change instead.
+    private var cachedScopedAssetIDs: Set<String>?
+    private var cachedSuggestionSummary: MobileSuggestionSummary?
+    private var cachedSuggestionCollections: MobileSuggestionCollections?
+    private var cachedLibrarySelection: [UniversalMediaAsset]?
+    private func invalidateDerivedResults() {
+        cachedSuggestionSummary = nil
+        cachedSuggestionCollections = nil
     }
     #if DEBUG || KEPTORA_TESTING
     // Test fixtures use the same selection logic without exposing catalogue mutation in release builds.
@@ -156,10 +172,10 @@ final class MobileKeptoraStore: ObservableObject {
         source = .folder(url)
     }
     #endif
-    @Published var exactGroups: [UniversalExactGroup] = [] { didSet { cachedReviewGroups = nil; bumpGalleryRevisionForAnalysis() } }
-    @Published private(set) var similarityGroups: [UniversalSimilarityGroup] = [] { didSet { cachedReviewGroups = nil; bumpGalleryRevisionForAnalysis() } }
-    @Published var similarVideoGroups: [UniversalSimilarityGroup] = [] { didSet { cachedReviewGroups = nil; bumpGalleryRevisionForAnalysis() } }
-    @Published private(set) var burstGroups: [BurstSequenceGroup] = [] { didSet { cachedReviewGroups = nil; bumpGalleryRevisionForAnalysis() } }
+    @Published var exactGroups: [UniversalExactGroup] = [] { didSet { cachedReviewGroups = nil; invalidateDerivedResults(); bumpGalleryRevisionForAnalysis() } }
+    @Published private(set) var similarityGroups: [UniversalSimilarityGroup] = [] { didSet { cachedReviewGroups = nil; invalidateDerivedResults(); bumpGalleryRevisionForAnalysis() } }
+    @Published var similarVideoGroups: [UniversalSimilarityGroup] = [] { didSet { cachedReviewGroups = nil; invalidateDerivedResults(); bumpGalleryRevisionForAnalysis() } }
+    @Published private(set) var burstGroups: [BurstSequenceGroup] = [] { didSet { cachedReviewGroups = nil; invalidateDerivedResults(); bumpGalleryRevisionForAnalysis() } }
     /// The gallery reads `reviewGroups` about ten times per redraw; build it once per change.
     private var cachedReviewGroups: [LibraryReviewGroup]?
     @Published var similarityProgress: (processed: Int, total: Int)?
@@ -220,7 +236,7 @@ final class MobileKeptoraStore: ObservableObject {
     @Published var similarityError: String?
     @Published var videoSimilarityError: String?
     @Published var selectedLibraryIDs: Set<String> = [] {
-        didSet { if oldValue != selectedLibraryIDs { selectionRevision &+= 1 } }
+        didSet { if oldValue != selectedLibraryIDs { selectionRevision &+= 1; cachedLibrarySelection = nil } }
     }
     @Published var libraryCollectionIDs: Set<String>? { didSet { bumpGalleryRevision() } }
     @Published var libraryCollectionTitle: String?
@@ -233,16 +249,38 @@ final class MobileKeptoraStore: ObservableObject {
     private var scanGeneration = UUID()
     private var selectionRevision: UInt64 = 0
     private var lastFindingsPublishTime = Date.distantPast
+    private var lastProgressPublish: [AnalysisStage: Date] = [:]
     private var manualSelectionIsLoaded = false
     private var photoObserver: MobilePhotoChangeObserver?
 
 
+    private var pendingProUnlockAction: (() -> Void)?
+
     func present(_ route: MobileModalRoute) {
+        if route != .paywall {
+            pendingProUnlockAction = nil
+        }
         modalRoute = route
     }
 
     func dismissModal() {
         modalRoute = nil
+    }
+
+    func requireProUnlock(then action: @escaping () -> Void) {
+        pendingProUnlockAction = action
+        modalRoute = .paywall
+    }
+
+    func completePendingProUnlockIfNeeded(isUnlocked: Bool) {
+        guard isUnlocked, let action = pendingProUnlockAction else { return }
+        pendingProUnlockAction = nil
+        action()
+    }
+
+    func clearPendingProUnlockIfModalClosed(isUnlocked: Bool) {
+        guard modalRoute != .paywall, !isUnlocked else { return }
+        pendingProUnlockAction = nil
     }
 
     func completeOnboarding() {
@@ -273,7 +311,8 @@ final class MobileKeptoraStore: ObservableObject {
     private let photosDeletionAdapter: any MobilePhotosDeletionAdapter
     private let folderCleanup: FolderQuarantineExecutor
     @Published private(set) var connectedFolders: [LibrarySource] = [] { didSet { invalidateScope() } }
-    @Published private(set) var coverage: [LibrarySourceCoverage] = []
+    /// Coverage decides which sources count as selected, so it changes the scope too.
+    @Published private(set) var coverage: [LibrarySourceCoverage] = [] { didSet { if oldValue != coverage { invalidateScope() } } }
     @Published private(set) var connectionErrors: [String] = []
     @Published private(set) var scanSourceSelection = LibrarySourceSelection(excludedIDs: Set(UserDefaults.standard.stringArray(forKey: AppStorageKeys.iOSExcludedScanSources) ?? []))
     private var sourceCatalogue = LibrarySourceCatalogue()
@@ -292,6 +331,70 @@ final class MobileKeptoraStore: ObservableObject {
         if let cached = cachedScopedAssets { return cached }
         let value = sourceCatalogue.assets(in: connectedSources, selectedIDs: selectedSourceIDs, current: assets)
         cachedScopedAssets = value
+        return value
+    }
+    /// IDs of `scopedAssets`, built once per scope change.
+    var scopedAssetIDs: Set<String> {
+        if let cached = cachedScopedAssetIDs { return cached }
+        let value = Set(scopedAssets.map(\.id))
+        cachedScopedAssetIDs = value
+        return value
+    }
+    /// Scan results for the selected sources: what the status card and Suggestions show.
+    var suggestionSummary: MobileSuggestionSummary {
+        if let cached = cachedSuggestionSummary { return cached }
+        let scope = scopedAssetIDs
+        let groups = reviewGroups
+        let exact = decisions.exactSuggestions(groups).filter { scope.contains($0.id) }
+        let similar = decisions.similarSuggestions(groups).filter { scope.contains($0.id) }
+        let all = decisions.suggestedCandidates(groups).filter { scope.contains($0.id) }
+        let value = MobileSuggestionSummary(
+            exactCopies: exact,
+            exactBytes: exact.reduce(Int64(0)) { $0 + ($1.byteCount ?? 0) },
+            similar: similar,
+            similarBytes: similar.reduce(Int64(0)) { $0 + ($1.byteCount ?? 0) },
+            allCandidates: all,
+            hasFindings: !exact.isEmpty || !similar.isEmpty || !groups.isEmpty || qualityAssessments.values.contains { $0.needsReview }
+        )
+        cachedSuggestionSummary = value
+        return value
+    }
+    /// Category contents for the Suggestions tab.
+    var suggestionCollections: MobileSuggestionCollections {
+        if let cached = cachedSuggestionCollections { return cached }
+        var screenshots: [UniversalMediaAsset] = []
+        var recordings: [UniversalMediaAsset] = []
+        var videos: [UniversalMediaAsset] = []
+        var livePhotos: [UniversalMediaAsset] = []
+        var worthReviewing: [UniversalMediaAsset] = []
+        var hasUnsizedVideos = false
+        for asset in scopedAssets {
+            let isScreenshot = asset.context?.isScreenshot == true
+            if isScreenshot { screenshots.append(asset) }
+            if asset.context?.isLivePhoto == true { livePhotos.append(asset) }
+            if qualityAssessments[asset.id]?.needsReview == true { worthReviewing.append(asset) }
+            guard asset.mediaKind == .video else { continue }
+            videos.append(asset)
+            if asset.byteCount == nil { hasUnsizedVideos = true }
+            let name = asset.displayName
+            if isScreenshot || name.localizedCaseInsensitiveContains("screen recording")
+                || name.localizedCaseInsensitiveContains("screen_recording") || name.localizedCaseInsensitiveContains("RPReplay") {
+                recordings.append(asset)
+            }
+        }
+        videos.sort { ($0.byteCount ?? 0) > ($1.byteCount ?? 0) }
+        let groups = reviewGroups
+        let value = MobileSuggestionCollections(
+            screenshots: screenshots,
+            screenRecordings: recordings,
+            videosBySize: videos,
+            hasUnsizedVideos: hasUnsizedVideos,
+            bursts: UnifiedLibraryAdapter.uniqueReferences(burstGroups.flatMap { $0.assets }),
+            livePhotos: livePhotos,
+            duplicatesAndSimilar: UnifiedLibraryAdapter.uniqueReferences(groups.flatMap { $0.assets }),
+            worthReviewing: worthReviewing
+        )
+        cachedSuggestionCollections = value
         return value
     }
     var sourceControlsDisabled: Bool { isCleaningUp || scanState.isScanning || isAnalyzing || isLoadingCatalogue || isRequestingPhotosAccess }
@@ -475,22 +578,23 @@ final class MobileKeptoraStore: ObservableObject {
 
     func handleAppLaunchAuthorization() async {
         guard !isPhotosDeniedUITesting,
-              !LaunchArguments.isUITestFixtureEnabled(LaunchArguments.comprehensiveUITesting),
-              !LaunchArguments.isUITestFixtureEnabled(LaunchArguments.videoReviewUITesting),
-              !LaunchArguments.isUITestFixtureEnabled(LaunchArguments.thousandsStressUITesting),
-              !LaunchArguments.isUITestFixtureEnabled(LaunchArguments.syntheticScanUITesting) else { return }
-        
-        
+              !hasActiveUITestFixture else { return }
+
         let status = await photosAdapter.authorizationStatus()
         authorization = status
-        
+
         if status == .authorized || status == .limited {
             photosConnected = true
             source = .photos
             await loadCatalogue()
-        } else if status == .notDetermined {
-            await connectPhotos()
         }
+    }
+
+    private var hasActiveUITestFixture: Bool {
+        LaunchArguments.isUITestFixtureEnabled(LaunchArguments.comprehensiveUITesting)
+            || LaunchArguments.isUITestFixtureEnabled(LaunchArguments.videoReviewUITesting)
+            || LaunchArguments.isUITestFixtureEnabled(LaunchArguments.thousandsStressUITesting)
+            || LaunchArguments.isUITestFixtureEnabled(LaunchArguments.syntheticScanUITesting)
     }
 
     func refreshPhotosAuthorization() async {
@@ -592,19 +696,24 @@ final class MobileKeptoraStore: ObservableObject {
         Task { await loadCatalogue() }
     }
 
-    @Published var qualityAssessments: [String: QualityAssessment] = [:] { didSet { bumpGalleryRevisionForAnalysis() } }
+    @Published var qualityAssessments: [String: QualityAssessment] = [:] { didSet { invalidateDerivedResults(); bumpGalleryRevisionForAnalysis() } }
     @Published var analysisIssues: [AnalysisIssue] = []
     @Published var sessionProgress = AnalysisSessionProgress()
-    @Published var pendingSelection: [UniversalMediaAsset] = []
+    @Published var pendingSelection: [UniversalMediaAsset] = [] { didSet { cachedLibrarySelection = nil } }
     @Published var unresolvedSelectionIDs: Set<String> = []
-    @Published var decisions = (UserDefaults.standard.data(forKey: "Keptora.ReviewDecisions.iOS").flatMap { try? JSONDecoder().decode(LibraryReviewDecisions.self, from: $0) }) ?? LibraryReviewDecisions() { didSet { bumpGalleryRevision() } }
+    @Published var decisions = (UserDefaults.standard.data(forKey: "Keptora.ReviewDecisions.iOS").flatMap { try? JSONDecoder().decode(LibraryReviewDecisions.self, from: $0) }) ?? LibraryReviewDecisions() { didSet { invalidateDerivedResults(); bumpGalleryRevision() } }
     @Published private(set) var canUndoLibrarySelection = false
     private var selectionUndo: (ids: Set<String>, decisions: LibraryReviewDecisions)?
     private let selectionArchive = LibrarySelectionArchive(name: "selection-ios-v3")
+    private let selectionIDsRepository: LibraryRepository<[String]>? = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+        .first
+        .map { LibraryRepository<[String]>(url: $0.appendingPathComponent("Keptora", isDirectory: true).appendingPathComponent("selection-ids-ios-v1.json")) }
     private var selectionSequence = 0
     private var archivedSelectionLoaded = false
     private let checkpointArchive = LibraryCheckpointArchive()
     private var checkpointSequence = 0
+    private var activeScanCheckpoint: LockedLatestCheckpoint?
 
     func keep(_ asset: UniversalMediaAsset, in group: LibraryReviewGroup) {
         keep(asset, in: [group])
@@ -709,7 +818,11 @@ final class MobileKeptoraStore: ObservableObject {
     }
 
     var librarySelection: [UniversalMediaAsset] {
-        assets.filter { selectedLibraryIDs.contains($0.id) } + pendingSelection.filter { selectedLibraryIDs.contains($0.id) }
+        if let cached = cachedLibrarySelection { return cached }
+        let ids = selectedLibraryIDs
+        let value = ids.isEmpty ? [] : assets.filter { ids.contains($0.id) } + pendingSelection.filter { ids.contains($0.id) }
+        cachedLibrarySelection = value
+        return value
     }
 
     var albums: [MediaAlbum] {
@@ -723,12 +836,22 @@ final class MobileKeptoraStore: ObservableObject {
 
     private var librarySelectionKey: String { "Keptora.ManualSelection.unified.iOS" }
 
+    private let compactUserDefaultsSelectionLimit = 2_500
+
     func saveLibrarySelection() {
         guard manualSelectionIsLoaded, source != .none else { return }
-        UserDefaults.standard.set(Array(selectedLibraryIDs).sorted(), forKey: librarySelectionKey)
+        let sortedIDs = Array(selectedLibraryIDs).sorted()
+        if sortedIDs.count <= compactUserDefaultsSelectionLimit {
+            UserDefaults.standard.set(sortedIDs, forKey: librarySelectionKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: librarySelectionKey)
+        }
         selectionSequence += 1
         let sequence = selectionSequence, snapshot = librarySelection
-        Task { try? await selectionArchive.save(snapshot, sequence: sequence) }
+        Task {
+            try? await selectionIDsRepository?.save(sortedIDs, sequence: sequence)
+            try? await selectionArchive.save(snapshot, sequence: sequence)
+        }
     }
 
     func toggleLibrarySelection(_ asset: UniversalMediaAsset) {
@@ -787,6 +910,29 @@ final class MobileKeptoraStore: ObservableObject {
         }
     }
 
+    private func ensureSavedSelectionLoaded(for requestedSource: SourceSelection) async {
+        if !archivedSelectionLoaded {
+            pendingSelection = await selectionArchive.load()
+            archivedSelectionLoaded = true
+        }
+        guard !manualSelectionIsLoaded else { return }
+        let hasUserDefaultsOverride = ProcessInfo.processInfo.arguments.contains("-" + librarySelectionKey)
+            || UserDefaults.standard.object(forKey: librarySelectionKey) != nil
+        if selectedLibraryIDs.isEmpty {
+            if let defaultsIDs = UserDefaults.standard.stringArray(forKey: librarySelectionKey), !defaultsIDs.isEmpty {
+                selectedLibraryIDs = Set(defaultsIDs)
+            } else if !hasUserDefaultsOverride, let repoIDs = try? await selectionIDsRepository?.load().value {
+                selectedLibraryIDs = Set(repoIDs)
+            } else if !hasUserDefaultsOverride, UserDefaults.standard.object(forKey: librarySelectionKey) == nil {
+                selectedLibraryIDs.formUnion(UserDefaults.standard.stringArray(forKey: "Keptora.ManualSelection.photos") ?? [])
+                for url in folderScopes.values {
+                    selectedLibraryIDs.formUnion(UserDefaults.standard.stringArray(forKey: "Keptora.ManualSelection." + StableDigest.fnv1a64(url.standardizedFileURL.path)) ?? [])
+                }
+            }
+        }
+        manualSelectionIsLoaded = true
+    }
+
     func loadCatalogue() async {
         guard source != .none, !isCleaningUp, !scanState.isScanning, !isAnalyzing else { return }
         catalogueTask?.cancel()
@@ -795,6 +941,11 @@ final class MobileKeptoraStore: ObservableObject {
         let requestedSource = source
         isLoadingCatalogue = true
         catalogueError = nil
+        await ensureSavedSelectionLoaded(for: requestedSource)
+        guard !Task.isCancelled, requestedSource == source, catalogueGeneration == generation else {
+            if catalogueGeneration == generation { isLoadingCatalogue = false }
+            return
+        }
         let initialAssets = assets
         catalogueTask = Task { [weak self] in
             guard let self else { return }
@@ -835,15 +986,7 @@ final class MobileKeptoraStore: ObservableObject {
                 assets = sortedAssets
                 if unchangedIDs.count != catalogue.count || contentChanged { keepResults(for: unchangedIDs) }
                 if contentChanged { sessionProgress = .init(); scanState = .idle }
-                if selectedLibraryIDs.isEmpty {
-                    if UserDefaults.standard.object(forKey: librarySelectionKey) == nil {
-                        selectedLibraryIDs.formUnion(UserDefaults.standard.stringArray(forKey: "Keptora.ManualSelection.photos") ?? [])
-                        for url in folderScopes.values {
-                            selectedLibraryIDs.formUnion(UserDefaults.standard.stringArray(forKey: "Keptora.ManualSelection." + StableDigest.fnv1a64(url.standardizedFileURL.path)) ?? [])
-                        }
-                    } else { selectedLibraryIDs = Set(UserDefaults.standard.stringArray(forKey: librarySelectionKey) ?? []) }
-                }
-                if case .folder = requestedSource {
+                if case .folder = requestedSource, !selectedLibraryIDs.isEmpty {
                     for item in catalogue {
                         if case .file(let url) = item.reference {
                             let legacyID = "file:" + StableDigest.fnv1a64(item.sourceID + "|" + url.standardizedFileURL.path)
@@ -978,6 +1121,7 @@ final class MobileKeptoraStore: ObservableObject {
             }, onSuccess: { [weak self] in self?.selectedLibraryIDs.removeAll(); self?.saveLibrarySelection() })
     }
 
+    #if DEBUG || KEPTORA_TESTING
     @discardableResult
     func cleanupLibraryAssetImmediately(_ asset: UniversalMediaAsset) async -> Bool {
         guard !isCleaningUp, !isLoadingCatalogue, !scanState.isScanning, !isAnalyzing else {
@@ -1011,8 +1155,10 @@ final class MobileKeptoraStore: ObservableObject {
             onSuccess: {}
         )
     }
+    #endif
 
     func restoreSavedSource() async {
+        guard !hasActiveUITestFixture else { return }
         var saved = UserDefaults.standard.dictionary(forKey: "Keptora.UnifiedFolderBookmarks.iOS")?.compactMapValues { $0 as? Data } ?? [:]
         if saved.isEmpty, let legacy = UserDefaults.standard.data(forKey: bookmarkKey) { saved["legacy"] = legacy }
         folderBookmarks = saved
@@ -1064,7 +1210,10 @@ final class MobileKeptoraStore: ObservableObject {
         scanState = .scanning(processed: 0, total: max(scopedAssets.count, 1), current: L10n.tr("Loading sources"))
         UIApplication.shared.isIdleTimerDisabled = true
         lastFindingsPublishTime = .distantPast
+        lastProgressPublish = [:]
         let forwardPartialCatalogue = scopedAssets.isEmpty || isSyntheticScanUITesting
+        let tailCheckpoint = LockedLatestCheckpoint()
+        activeScanCheckpoint = tailCheckpoint
         scanTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }
             defer { if scanGeneration == generation { UIApplication.shared.isIdleTimerDisabled = false; resumePendingPhotoReload() } }
@@ -1077,6 +1226,7 @@ final class MobileKeptoraStore: ObservableObject {
                 try await coordinator.run(adapter: adapter, allowNetwork: allowNetwork, configuration: configuration, checkpoint: checkpoint,
                     forwardPartialCatalogue: forwardPartialCatalogue,
                     checkpointUpdate: { [weak self] checkpoint in
+                        tailCheckpoint.store(checkpoint)
                         Task { @MainActor in
                             guard let self, self.scanGeneration == generation, self.scanState.isScanning,
                                   !self.isSyntheticScanUITesting else { return }
@@ -1146,6 +1296,14 @@ final class MobileKeptoraStore: ObservableObject {
             await reconcileLibrarySelectionAsync(previous: previous)
         case .progress(let stage, let value):
             guard sessionProgress.stages[stage]?.isTerminal != true || value.isTerminal else { return }
+            // Counts arrive many times a second; each publish redraws every screen that reads the
+            // store. Status changes and the first and last values always go through.
+            let now = Date()
+            let statusChanged = sessionProgress.stages[stage]?.status != value.status
+            let startsAnalysis = (stage == .photos && similarityProgress == nil) || (stage == .videos && videoSimilarityProgress == nil)
+            if !value.isTerminal, !statusChanged, !startsAnalysis,
+               let last = lastProgressPublish[stage], now.timeIntervalSince(last) < 0.25 { return }
+            lastProgressPublish[stage] = now
             sessionProgress.update(stage, value)
             if let focus = [AnalysisStage.photos, .exact, .videos, .catalogue].first(where: { sessionProgress.stages[$0]?.status == .running }),
                let progress = sessionProgress.stages[focus] {
@@ -1177,7 +1335,7 @@ final class MobileKeptoraStore: ObservableObject {
             lastFindingsPublishTime = now
             qualityAssessments = quality; replaceIssues(.photos, issues)
         case .videos(let groups, let issues): similarVideoGroups = groups; replaceIssues(.videos, issues)
-        case .bursts(let bursts): burstGroups = bursts; cachedReviewGroups = nil
+        case .bursts(let bursts): burstGroups = bursts; cachedReviewGroups = nil; invalidateDerivedResults()
         case .metrics: break
         case .failure(let stage, let message):
             if stage == .videos { videoSimilarityError = message } else { similarityError = message }
@@ -1235,6 +1393,10 @@ final class MobileKeptoraStore: ObservableObject {
 
     func suspendScanForBackground() {
         guard scanState.isScanning else { return }
+        let runningTask = scanTask
+        let checkpointBox = activeScanCheckpoint
+        let activeTicket = checkpointSequence
+        let url = scanCheckpointFileURL
         scanTask?.cancel()
         scanTask = nil
         suspendedForBackground = true
@@ -1242,10 +1404,15 @@ final class MobileKeptoraStore: ObservableObject {
         similarityProgress = nil; videoSimilarityProgress = nil
         UIApplication.shared.isIdleTimerDisabled = false
         checkpointSequence += 1
-        let ticket = checkpointSequence, url = scanCheckpointFileURL
+        let stopTicket = checkpointSequence
         let bgHandle = MobileBackgroundTaskHandle(name: "KeptoraSuspendScan")
         Task {
-            await checkpointArchive.stop(url: url, ticket: ticket, preserve: true)
+            _ = await runningTask?.result
+            if let tail = checkpointBox?.take() {
+                hasScanCheckpoint = true
+                try? await checkpointArchive.save(tail, url: url, ticket: activeTicket)
+            }
+            await checkpointArchive.stop(url: url, ticket: stopTicket, preserve: true)
             bgHandle.end()
         }
         scanState = .paused
@@ -1449,6 +1616,17 @@ final class MobileKeptoraStore: ObservableObject {
         return false
     }
 
+    func deleteHistory(at offsets: IndexSet) {
+        let removable = offsets.filter { index in
+            history.indices.contains(index) && (history[index].kind != .folderQuarantine || history[index].restoredAt != nil)
+        }
+        if removable.count != offsets.count {
+            errorMessage = L10n.tr("Restore these files before removing their recovery record.")
+        }
+        history.remove(atOffsets: IndexSet(removable))
+        persistHistory()
+    }
+
     func restore(_ entry: CleanupHistoryEntry) async {
         guard !isCleaningUp, !isLoadingCatalogue, !scanState.isScanning, !isAnalyzing else { return }
         guard var record = entry.folderRecord else { return }
@@ -1468,6 +1646,13 @@ final class MobileKeptoraStore: ObservableObject {
                 recoveryScope = url
                 record = try record.rebased(to: url)
             }
+            if record.operations.isEmpty {
+                let catalogue = try await folderCleanup.recoveryCatalogue(root: record.sourceRoot)
+                guard let hydrated = catalogue.records.first(where: { $0.id == record.id }) else {
+                    throw UniversalScanError.cleanupNotPermitted("Recovery details could not be loaded for this folder.")
+                }
+                record = hydrated
+            }
             let restored = try await folderCleanup.restore(record)
             if let index = history.firstIndex(where: { $0.id == entry.id }) {
                 history[index].folderRecord = restored
@@ -1479,20 +1664,18 @@ final class MobileKeptoraStore: ObservableObject {
         }
     }
 
-    func deleteHistory(at offsets: IndexSet) {
-        let removable = offsets.filter { index in
-            history.indices.contains(index) && (history[index].kind != .folderQuarantine || history[index].restoredAt != nil)
-        }
-        if removable.count != offsets.count {
-            errorMessage = L10n.tr("Restore these files before removing their recovery record.")
-        }
-        history.remove(atOffsets: IndexSet(removable))
-        persistHistory()
-    }
-
     @discardableResult
     private func persistHistory() -> Bool {
-        guard let data = try? JSONEncoder().encode(history) else { return false }
+        // Operations for large folder cleanups are stored in each recovery folder's recovery.json;
+        // omit them from UserDefaults to stay well under the 4 MB preference limit.
+        let compactHistory = history.map { entry -> CleanupHistoryEntry in
+            guard var record = entry.folderRecord, !record.operations.isEmpty else { return entry }
+            record.operations = []
+            var compact = entry
+            compact.folderRecord = record
+            return compact
+        }
+        guard let data = try? JSONEncoder().encode(compactHistory) else { return false }
         UserDefaults.standard.set(data, forKey: historyKey)
         return true
     }
@@ -1513,10 +1696,17 @@ final class MobileKeptoraStore: ObservableObject {
         exactGroups = []
         similarityGroups = []
         similarVideoGroups = []
+        burstGroups = []
+        qualityAssessments = [:]
+        analysisIssues = []
+        sessionProgress = .init()
         similarityProgress = nil
         videoSimilarityProgress = nil
         scanFingerprintsByAssetID = [:]
         skippedCloudItems = 0
+        skippedSimilarityPreviews = 0
+        similarityError = nil
+        videoSimilarityError = nil
         selectedAssetIDs = []
         selectedSimilarVideoAssetIDs = []
         currentGroupIndex = 0
@@ -1549,6 +1739,11 @@ final class MobileKeptoraStore: ObservableObject {
 
     #if DEBUG
     private func seedVideoReviewForUITesting() {
+        selectedLibraryIDs = []
+        pendingSelection = []
+        unresolvedSelectionIDs = []
+        selectionUndo = nil
+        canUndoLibrarySelection = false
         let root = URL(fileURLWithPath: "/tmp/Keptora-Video-UI-Test", isDirectory: true)
         let exactKeeper = UniversalMediaAsset(
             id: "ui-exact-keeper",
@@ -1609,6 +1804,11 @@ final class MobileKeptoraStore: ObservableObject {
     }
 
     private func seedComprehensiveReviewForUITesting() {
+        selectedLibraryIDs = []
+        pendingSelection = []
+        unresolvedSelectionIDs = []
+        selectionUndo = nil
+        canUndoLibrarySelection = false
         decisions = LibraryReviewDecisions()
         seedVideoReviewForUITesting()
         let root = URL(fileURLWithPath: "/tmp/Keptora-Comprehensive-UI-Test", isDirectory: true)
@@ -1859,6 +2059,25 @@ final class MobileKeptoraStore: ObservableObject {
     #endif
 }
 
+private final class LockedLatestCheckpoint: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest: UniversalScanCheckpoint?
+
+    func store(_ checkpoint: UniversalScanCheckpoint) {
+        lock.lock()
+        latest = checkpoint
+        lock.unlock()
+    }
+
+    func take() -> UniversalScanCheckpoint? {
+        lock.lock()
+        let copy = latest
+        latest = nil
+        lock.unlock()
+        return copy
+    }
+}
+
 private final class MobilePhotoChangeObserver: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable {
     private let onChange: @Sendable () -> Void
     init(onChange: @escaping @Sendable () -> Void) {
@@ -1868,4 +2087,25 @@ private final class MobilePhotoChangeObserver: NSObject, PHPhotoLibraryChangeObs
     }
     deinit { PHPhotoLibrary.shared().unregisterChangeObserver(self) }
     func photoLibraryDidChange(_ changeInstance: PHChange) { onChange() }
+}
+
+/// Scan results for the selected sources, built once per change of analysis, decisions or scope.
+struct MobileSuggestionSummary {
+    let exactCopies: [UniversalMediaAsset]
+    let exactBytes: Int64
+    let similar: [UniversalMediaAsset]
+    let similarBytes: Int64
+    let allCandidates: [UniversalMediaAsset]
+    let hasFindings: Bool
+}
+
+struct MobileSuggestionCollections {
+    let screenshots: [UniversalMediaAsset]
+    let screenRecordings: [UniversalMediaAsset]
+    let videosBySize: [UniversalMediaAsset]
+    let hasUnsizedVideos: Bool
+    let bursts: [UniversalMediaAsset]
+    let livePhotos: [UniversalMediaAsset]
+    let duplicatesAndSimilar: [UniversalMediaAsset]
+    let worthReviewing: [UniversalMediaAsset]
 }

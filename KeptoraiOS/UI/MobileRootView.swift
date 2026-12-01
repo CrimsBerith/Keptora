@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MobileRootView: View {
     @EnvironmentObject private var store: MobileKeptoraStore
+    @EnvironmentObject private var purchase: MobilePurchaseController
 
     var body: some View {
         TabView(selection: $store.selectedTab) {
@@ -22,7 +23,15 @@ struct MobileRootView: View {
         .tint(MobileKeptoraDesign.accent)
         .onAppear { presentStartupIfNeeded() }
         .onChange(of: store.startupSourcesPrepared) { _, _ in presentStartupIfNeeded() }
-        .sheet(item: $store.modalRoute, onDismiss: { presentStartupIfNeeded() }) { route in
+        .onChange(of: purchase.isUnlocked) { _, unlocked in
+            if unlocked {
+                store.completePendingProUnlockIfNeeded(isUnlocked: true)
+            }
+        }
+        .sheet(item: $store.modalRoute, onDismiss: {
+            store.clearPendingProUnlockIfModalClosed(isUnlocked: purchase.isUnlocked)
+            presentStartupIfNeeded()
+        }) { route in
             MobileModalHost(route: route)
         }
         .alert(Text(store.errorAlertParts.title), isPresented: Binding(

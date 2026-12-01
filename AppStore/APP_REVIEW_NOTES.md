@@ -1,8 +1,8 @@
-# Keptora 1.0.0 (185) App Review Notes
+# Keptora 1.0.3 (191) App Review Notes
 
 ## Product and platforms
 
-Keptora is a universal iPhone and Mac photo and video cleaner. People browse their Apple Photos library or a folder they choose, select any items by hand or with suggestions (exact copies, very similar shots, screenshots, large videos, Live Photos, blurry or dark photos), review the selection, and remove it. The same non-consumable Keptora Pro entitlement is used on both platforms. There is no account, advertising, analytics SDK or photo upload.
+Keptora is a universal iPhone and Mac photo and video cleaner (`1.0.3`, build `191`). People browse their Apple Photos library or a folder they choose, select any items manually or with suggestions (exact copies, very similar shots, screenshots, large videos, Live Photos, blurry or dark photos), swipe through items safely with **Swipe Clean**, review the selection, and remove it. The same non-consumable Keptora Pro entitlement is used on both platforms. There is no account, advertising, analytics SDK or photo upload.
 
 ## Safety rules
 
@@ -19,7 +19,7 @@ Keptora is a universal iPhone and Mac photo and video cleaner. People browse the
 
 ## iCloud and permissions
 
-- Photos permission is requested only after the user chooses Apple Photos. Limited access is supported and offers Manage Access.
+- Photos permission is requested only after the user explicitly chooses **Open Photos** (iPhone) or **Connect Photos** (Mac); cold launch never requests Photos permission while status is not determined. Limited access is supported and offers **Manage Access**.
 - iCloud-only originals are not downloaded during a normal scan. **Include Cloud Originals** asks for separate confirmation.
 - Folder access uses the system folder picker and security-scoped bookmarks.
 
@@ -29,28 +29,29 @@ Keptora is a universal iPhone and Mac photo and video cleaner. People browse the
 
 1. Skip or finish the three-page introduction. On the source screen, choose **Open Photos** (or choose a folder) and allow access.
 2. In **Photo Library**, tap **Start Scan**. Results appear while the scan runs.
-3. Tap **Exact Copies**, then **Select Extra Copies**. The suggested photo in each group stays unselected and is labeled.
-4. Touch and hold any photo to see it larger; tap photos to add or remove them from the selection.
+3. Tap **Exact Copies**, then **Select Extra Copies**. One suggested item in each group stays unselected as the keeper (marked with a green bookmark icon).
+4. Touch and hold any photo to see it larger, open **Swipe Clean** for safe card review, or tap photos to add or remove them from the selection.
 5. Tap **Review Selection**, check the list, then **Remove**. Confirm Apple’s Photos prompt.
 6. Open **History** to see the entry, or the **Suggestions** tab for screenshots, large videos and other categories.
 
 ### Mac
 
-1. In the startup sheet, connect Apple Photos or choose **Add Folder…** (⌘O). Folders can also be dragged onto the window.
+1. In the startup sheet, choose **Connect Photos** or **Add Folder…** (⌘O). Folders can also be dragged onto the window.
 2. Choose **Start Scan** (⌘R).
 3. Switch the library view to **Exact Copies** and choose **Select Extra Copies**, or click photos to select them.
 4. Choose **Review Selection**, then **Remove** and confirm.
 5. For folder items, open **History** and choose **Restore Files**.
-6. **Keptora ▸ Settings…** contains Restore Purchases, language, support links and diagnostics export.
+6. **Keptora ▸ Settings…** contains Restore Purchases, Redeem Pro Code, language selector, support links and diagnostics export.
 
 ## In-App Purchase
 
 - Type: Non-consumable.
 - Product ID: `com.keptora.app.pro.lifetime`.
 - Display name: `Keptora Pro Lifetime`.
-- What it unlocks: automatic selection of suggestions beyond the first 100 items. Browsing, manual selection, removal and recovery are free.
+- Launch price: `$19.99` (one-time lifetime unlock; no recurring subscription).
+- What it unlocks: automatic selection of suggestions beyond the first 100 items. Browsing, manual selection, Swipe Clean review, removal and recovery are free.
 - Family Sharing: disabled.
-- Restore Purchases is available on the Pro screen and in Settings on both platforms.
+- **Restore Purchases** and **Redeem Pro Code** are available on the Keptora Pro screen and in Settings on both platforms.
 
 ## Review contact
 

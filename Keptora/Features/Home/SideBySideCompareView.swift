@@ -70,7 +70,8 @@ struct SideBySideCompareView: View {
                 }
             }
         }
-        .frame(minWidth: 850, minHeight: 620)
+        // Fits a sheet on the smallest main window (900 × 650) so the bottom strip stays reachable.
+        .frame(minWidth: 760, idealWidth: 960, minHeight: 520, idealHeight: 680)
     }
 
     private var headerBar: some View {
@@ -182,10 +183,10 @@ struct SideBySideCompareView: View {
             HStack {
                 Text(isLeft ? "Left Pane" : "Right Pane")
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(isLeft ? Color.blue : Color.purple)
+                    .foregroundStyle(isLeft ? KeptoraDesign.accent : KeptoraDesign.violet)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background((isLeft ? Color.blue : Color.purple).opacity(0.12), in: Capsule())
+                    .background((isLeft ? KeptoraDesign.accent : KeptoraDesign.violet).opacity(0.12), in: Capsule())
 
                 if asset.id == currentKeeperID {
                     Label("Keeper", systemImage: "star.fill")
@@ -307,10 +308,10 @@ struct SideBySideCompareView: View {
                     if let otherBytes = other?.byteCount, bytes > otherBytes {
                         Text("Larger")
                             .font(.caption2.weight(.bold))
-                            .foregroundStyle(Color.blue)
+                            .foregroundStyle(KeptoraDesign.accent)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 2)
-                            .background(Color.blue.opacity(0.12), in: Capsule())
+                            .background(KeptoraDesign.accent.opacity(0.12), in: Capsule())
                     }
                 } else {
                     Text("Unknown")
@@ -354,13 +355,13 @@ struct SideBySideCompareView: View {
                     .foregroundStyle(KeptoraDesign.secondaryInk)
                 Button("Left Pane") { focusedPane = .left }
                     .font(.caption2.weight(focusedPane == .left ? .bold : .regular))
-                    .foregroundStyle(focusedPane == .left ? Color.blue : KeptoraDesign.secondaryInk)
+                    .foregroundStyle(focusedPane == .left ? KeptoraDesign.accent : KeptoraDesign.secondaryInk)
                 Text(verbatim: "·")
                     .font(.caption2)
                     .foregroundStyle(KeptoraDesign.secondaryInk)
                 Button("Right Pane") { focusedPane = .right }
                     .font(.caption2.weight(focusedPane == .right ? .bold : .regular))
-                    .foregroundStyle(focusedPane == .right ? Color.purple : KeptoraDesign.secondaryInk)
+                    .foregroundStyle(focusedPane == .right ? KeptoraDesign.violet : KeptoraDesign.secondaryInk)
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
@@ -387,19 +388,19 @@ struct SideBySideCompareView: View {
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 6)
                                             .stroke(
-                                                index == leftIndex ? Color.blue :
-                                                (index == rightIndex ? Color.purple : Color.clear),
+                                                index == leftIndex ? KeptoraDesign.accent :
+                                                (index == rightIndex ? KeptoraDesign.violet : Color.clear),
                                                 lineWidth: 2
                                             )
                                     )
                                 if index == leftIndex {
                                     Text("Left")
                                         .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(Color.blue)
+                                        .foregroundStyle(KeptoraDesign.accent)
                                 } else if index == rightIndex {
                                     Text("Right")
                                         .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(Color.purple)
+                                        .foregroundStyle(KeptoraDesign.violet)
                                 } else {
                                     Text(verbatim: "#\(index + 1)")
                                         .font(.system(size: 10, weight: .semibold))

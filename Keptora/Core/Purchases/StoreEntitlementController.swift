@@ -22,6 +22,7 @@ final class StoreEntitlementController: ObservableObject {
     private let defaults: UserDefaults
     private let reviewedAssetsKey = "Keptora.Trial.ReviewedAssetIDs.v1"
     private var transactionUpdatesTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -38,6 +39,7 @@ final class StoreEntitlementController: ObservableObject {
                         } else {
                             self.isLifetimeUnlocked = true
                             self.isShowingPaywall = false
+                            self.statusMessage = nil
                         }
                     }
                     await transaction.finish()
@@ -108,22 +110,34 @@ final class StoreEntitlementController: ObservableObject {
     }
 
     func refresh() async {
-        isWorking = true
-        defer { isWorking = false }
-        statusMessage = nil
-        // Entitlements are cached locally by StoreKit, so resolve them first: a paying user
-        // must stay unlocked even when the product query fails offline.
-        await refreshEntitlement()
-        do {
-            lifetimeProduct = try await Product.products(for: [Self.lifetimeProductID]).first
-            if lifetimeProduct == nil && !isLifetimeUnlocked {
-                statusMessage = L10n.tr("Keptora Pro is unavailable right now. Check your internet connection and try again.")
+        if let existing = refreshTask {
+            await existing.value
+            return
+        }
+        guard !isWorking else { return }
+        let task = Task { @MainActor in
+            isWorking = true
+            defer {
+                isWorking = false
+                refreshTask = nil
             }
-        } catch {
-            if !isLifetimeUnlocked {
-                statusMessage = L10n.format("Purchases could not be refreshed: %@", error.localizedDescription)
+            statusMessage = nil
+            // Entitlements are cached locally by StoreKit, so resolve them first: a paying user
+            // must stay unlocked even when the product query fails offline.
+            await refreshEntitlement()
+            do {
+                lifetimeProduct = try await Product.products(for: [Self.lifetimeProductID]).first
+                if lifetimeProduct == nil && !isLifetimeUnlocked {
+                    statusMessage = L10n.tr("Keptora Pro is unavailable right now. Check your internet connection and try again.")
+                }
+            } catch {
+                if !isLifetimeUnlocked {
+                    statusMessage = L10n.format("Purchases could not be refreshed: %@", error.localizedDescription)
+                }
             }
         }
+        refreshTask = task
+        await task.value
     }
 
     func purchaseLifetime() async {
@@ -188,7 +202,14 @@ final class StoreEntitlementController: ObservableObject {
         case .success:
             statusMessage = nil
             await refreshEntitlement()
-            if isLifetimeUnlocked { isShowingPaywall = false }
+            if !isLifetimeUnlocked {
+                try? await AppStore.sync()
+                await refreshEntitlement()
+            }
+            if isLifetimeUnlocked {
+                statusMessage = L10n.tr("Keptora Pro is unlocked on this Apple Account.")
+                isShowingPaywall = false
+            }
         case .failure(let error):
             statusMessage = error.localizedDescription
         }

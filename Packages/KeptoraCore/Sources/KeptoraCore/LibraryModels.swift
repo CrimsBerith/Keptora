@@ -234,13 +234,15 @@ public enum UniversalKeeperPolicy: Sendable {
             return lhsBytes > rhsBytes
         }
         
-        // 4. Video duration (prefer full uncut version; quantized to preserve strict weak ordering)
-        if let lhsDur = lhs.duration, lhsDur.isFinite, let rhsDur = rhs.duration, rhsDur.isFinite {
-            let lhsBucket = Int64((max(0, lhsDur) * 10.0).rounded())
-            let rhsBucket = Int64((max(0, rhsDur) * 10.0).rounded())
-            if lhsBucket != rhsBucket {
-                return lhsBucket > rhsBucket
-            }
+        // 4. Video duration (prefer full uncut version; total order across nil/non-finite)
+        let lhsBucket: Int64 = if let d = lhs.duration, d.isFinite {
+            Int64((min(max(0, d), 1e12) * 10.0).rounded())
+        } else { -1 }
+        let rhsBucket: Int64 = if let d = rhs.duration, d.isFinite {
+            Int64((min(max(0, d), 1e12) * 10.0).rounded())
+        } else { -1 }
+        if lhsBucket != rhsBucket {
+            return lhsBucket > rhsBucket
         }
         
         // 5. Earliest creation date (original authentic capture)

@@ -10,11 +10,14 @@ enum KeptoraDesign {
     // Keptora aurora palette. Text, icon and tint colors have a light and a dark value, each at
     // least 4.5:1 against macOS window and control backgrounds (WCAG AA). Prominent buttons with
     // white labels use the fixed `…Fill` colors.
-    static let accent   = adaptive(light: (0.29, 0.22, 0.86), dark: (0.74, 0.71, 1.00))
-    static let accentFill = Color(red: 0.34, green: 0.28, blue: 0.96)
-    static let violet   = Color(red: 0.58, green: 0.25, blue: 0.94)
-    static let cyan     = Color(red: 0.08, green: 0.67, blue: 0.88)
-    static let coral    = Color(red: 0.98, green: 0.39, blue: 0.47)
+    // Vivid violet (#6236FF family) instead of the washed-out lavender; same values as iOS.
+    static let accent   = adaptive(light: (0.353, 0.169, 0.941), dark: (0.68, 0.52, 1.00))
+    static let accentFill = Color(red: 0.384, green: 0.212, blue: 1.0)
+    static let violet   = adaptive(light: (0.44, 0.14, 0.80), dark: (0.78, 0.55, 1.00))
+    static let violetFill = Color(red: 0.58, green: 0.25, blue: 0.94)
+    static let cyan     = adaptive(light: (0.00, 0.38, 0.56), dark: (0.36, 0.84, 0.98))
+    static let cyanFill = Color(red: 0.08, green: 0.67, blue: 0.88)
+    static let coral    = adaptive(light: (0.69, 0.09, 0.20), dark: (1.00, 0.56, 0.64))
     static let success  = adaptive(light: (0.00, 0.42, 0.28), dark: (0.30, 0.85, 0.62))
     static let warning  = adaptive(light: (0.56, 0.30, 0.00), dark: (1.00, 0.72, 0.30))
     static let danger   = adaptive(light: (0.70, 0.06, 0.12), dark: (1.00, 0.64, 0.64))
@@ -29,11 +32,11 @@ enum KeptoraDesign {
     }
 
     // MARK: – Derived / glow
-    static let accentGlow       = violet.opacity(0.30)
+    static let accentGlow       = violetFill.opacity(0.30)
 
     // MARK: – Gradients
     static let iconGradient = LinearGradient(
-        colors: [cyan, accent, violet],
+        colors: [cyanFill, accentFill, violetFill],
         startPoint: .topLeading, endPoint: .bottomTrailing
     )
     static let borderGradient = LinearGradient(
@@ -81,16 +84,16 @@ struct KeptoraBackdrop: View {
                 if !reduceTransparency {
                     LinearGradient(
                         colors: [
-                            KeptoraDesign.accent.opacity(colorScheme == .dark ? 0.07 : 0.03),
+                            KeptoraDesign.accent.opacity(colorScheme == .dark ? 0.03 : 0.015),
                             Color.clear,
                             KeptoraDesign.cyan.opacity(colorScheme == .dark ? 0.05 : 0.02)
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    KeptoraGlow(color: KeptoraDesign.violet.opacity(colorScheme == .dark ? 0.18 : 0.12), diameter: min(proxy.size.width * 0.68, 760))
+                    KeptoraGlow(color: KeptoraDesign.violet.opacity(colorScheme == .dark ? 0.09 : 0.05), diameter: min(proxy.size.width * 0.68, 760))
                         .offset(x: proxy.size.width * 0.32, y: -proxy.size.height * 0.35)
-                    KeptoraGlow(color: KeptoraDesign.cyan.opacity(colorScheme == .dark ? 0.14 : 0.09), diameter: min(proxy.size.width * 0.56, 640))
+                    KeptoraGlow(color: KeptoraDesign.cyan.opacity(colorScheme == .dark ? 0.08 : 0.05), diameter: min(proxy.size.width * 0.56, 640))
                         .offset(x: -proxy.size.width * 0.35, y: proxy.size.height * 0.34)
                     KeptoraGlow(color: KeptoraDesign.coral.opacity(colorScheme == .dark ? 0.08 : 0.05), diameter: min(proxy.size.width * 0.45, 480))
                         .offset(x: proxy.size.width * 0.18, y: proxy.size.height * 0.12)
@@ -114,8 +117,8 @@ struct KeptoraSidebarBackdrop: View {
             } else {
                 LinearGradient(
                     colors: [
-                        KeptoraDesign.accent.opacity(colorScheme == .dark ? 0.15 : 0.08),
-                        KeptoraDesign.violet.opacity(colorScheme == .dark ? 0.09 : 0.04),
+                        KeptoraDesign.accent.opacity(colorScheme == .dark ? 0.06 : 0.03),
+                        KeptoraDesign.violet.opacity(colorScheme == .dark ? 0.04 : 0.02),
                         Color.clear
                     ],
                     startPoint: .topLeading,
@@ -219,25 +222,28 @@ struct GlassEffectModifier: ViewModifier {
     }
 
     @available(macOS 26.0, *)
-    private func nativeGlass<S: Shape>(_ content: Content, in shape: S) -> some View {
-        var glass = SwiftUI.Glass.regular
-        if let tint = style.tintColor {
-            glass = glass.tint(tint)
-        }
-        if style.isInteractive {
-            glass = glass.interactive()
-        }
+    private func nativeGlass<S: InsettableShape>(_ content: Content, in shape: S) -> some View {
+        let glass = style.isInteractive ? SwiftUI.Glass.regular.interactive() : SwiftUI.Glass.regular
+        let washOpacity: Double = isSelected
+            ? (colorScheme == .dark ? 0.22 : 0.14)
+            : (style.isProminent ? 0.18 : 0)
+        let strokeColor: Color = isSelected
+            ? (style.tintColor ?? KeptoraDesign.accent).opacity(0.90)
+            : (colorSchemeContrast == .increased
+                ? Color.primary.opacity(0.70)
+                : (style.tintColor.map { $0.opacity(colorScheme == .dark ? 0.30 : 0.20) }
+                    ?? (colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.09))))
 
         return content
+            .background {
+                if let tint = style.tintColor {
+                    shape.fill(tint.opacity(washOpacity))
+                }
+            }
             .glassEffect(glass, in: shape)
             .overlay {
-                if isSelected || colorSchemeContrast == .increased {
-                    let stroke = isSelected
-                        ? (style.tintColor ?? KeptoraDesign.accent).opacity(0.9)
-                        : Color.primary.opacity(0.7)
-                    shape.stroke(stroke, lineWidth: colorSchemeContrast == .increased ? 1.5 : 1.0)
-                        .allowsHitTesting(false)
-                }
+                shape.strokeBorder(strokeColor, lineWidth: (isSelected || colorSchemeContrast == .increased) ? 1.5 : 1.0)
+                    .allowsHitTesting(false)
             }
     }
 
@@ -308,7 +314,7 @@ struct GlassEffectModifier: ViewModifier {
                     shape.fill(
                         RadialGradient(
                             colors: [
-                                tint.opacity(isSelected ? 0.22 : (style.isProminent ? 0.28 : (isHovered ? 0.15 : 0.07))),
+                                tint.opacity(isSelected ? 0.22 : (style.isProminent ? 0.28 : (isHovered ? 0.08 : 0.02))),
                                 tint.opacity(isSelected ? 0.08 : (isHovered ? 0.05 : 0.02))
                             ],
                             center: .topLeading,
@@ -414,6 +420,8 @@ struct GlassButtonStyle: ButtonStyle {
     var shape: GlassShape = .capsule
     var fillsWidth: Bool = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
+    private var neutralFill: Color { colorScheme == .dark ? Color(white: 0.17) : Color.white }
 
     init(tint: Color? = nil, shape: GlassShape = .capsule, fillsWidth: Bool = false) {
         self.tint = tint
@@ -422,16 +430,43 @@ struct GlassButtonStyle: ButtonStyle {
     }
 
     func makeBody(configuration: Configuration) -> some View {
+        let activeTint = tint ?? KeptoraDesign.accent
         configuration.label
             .font(.system(.subheadline, design: .rounded).weight(.semibold))
+            .foregroundStyle(isEnabled ? activeTint : KeptoraDesign.secondaryInk)
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
-            .glassEffect(
-                .regular.tint(tint ?? KeptoraDesign.accent).interactive(),
-                in: shape
-            )
-            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1.0) : 0.45)
+            .background {
+                if isEnabled {
+                    // Neutral, opaque surface: the colour lives in the label and edge. Glass here picked up
+                    // the violet backdrop behind it and read as a dull lavender pill.
+                    switch shape {
+                    case .capsule:
+                        Capsule().fill(neutralFill)
+                    case .circle:
+                        Circle().fill(neutralFill)
+                    case .rect(let radius):
+                        RoundedRectangle(cornerRadius: radius, style: .continuous).fill(neutralFill)
+                    }
+                }
+            }
+            .overlay {
+                let borderColor = isEnabled
+                    ? activeTint.opacity(colorScheme == .dark ? 0.70 : 0.55)
+                    : Color.primary.opacity(0.10)
+                switch shape {
+                case .capsule:
+                    Capsule().strokeBorder(borderColor, lineWidth: 1).allowsHitTesting(false)
+                case .circle:
+                    Circle().strokeBorder(borderColor, lineWidth: 1).allowsHitTesting(false)
+                case .rect(let radius):
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(borderColor, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .opacity(isEnabled && configuration.isPressed ? 0.82 : 1.0)
             .scaleEffect(configuration.isPressed ? 0.975 : 1.0)
             .animation(.spring(response: 0.28, dampingFraction: 0.75), value: configuration.isPressed)
     }
@@ -454,7 +489,7 @@ struct GlassProminentButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(.headline, design: .rounded).weight(.semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(isEnabled ? Color.white : KeptoraDesign.secondaryInk)
             .padding(.horizontal, 18)
             .padding(.vertical, 8)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
@@ -462,14 +497,16 @@ struct GlassProminentButtonStyle: ButtonStyle {
                 prominentBackground(isPressed: configuration.isPressed)
             }
             .overlay {
-                prominentBorder
+                if isEnabled {
+                    prominentBorder
+                }
             }
             .shadow(
-                color: tint.opacity(colorScheme == .dark ? 0.40 : 0.25),
+                color: (!isEnabled || reduceTransparency) ? .clear : tint.opacity(colorScheme == .dark ? 0.40 : 0.25),
                 radius: configuration.isPressed ? 8 : 12,
                 y: configuration.isPressed ? 2 : 4
             )
-            .opacity(isEnabled ? (configuration.isPressed ? 0.90 : 1.0) : 0.45)
+            .opacity(isEnabled && configuration.isPressed ? 0.90 : 1.0)
             .scaleEffect(configuration.isPressed ? 0.975 : 1.0)
             .animation(.spring(response: 0.28, dampingFraction: 0.75), value: configuration.isPressed)
     }
@@ -488,30 +525,21 @@ struct GlassProminentButtonStyle: ButtonStyle {
 
     @ViewBuilder
     private func applyProminentBackground<S: Shape>(to shape: S, isPressed: Bool) -> some View {
-        if reduceTransparency {
-            shape.fill(tint)
+        if !isEnabled {
+            shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
+        } else if reduceTransparency {
+            shape.fill(tint.opacity(isPressed ? 0.88 : 1))
         } else {
             ZStack {
-                shape.fill(.ultraThinMaterial)
+                shape.fill(tint)
                 shape.fill(
                     LinearGradient(
                         colors: [
-                            tint.opacity(isPressed ? 0.92 : 0.85),
-                            tint.opacity(isPressed ? 0.80 : 0.72)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                // Specular sheen
-                shape.fill(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.35),
-                            Color.clear
+                            Color.white.opacity(isPressed ? 0.04 : 0.10),
+                            Color.black.opacity(0.08)
                         ],
                         startPoint: .top,
-                        endPoint: .center
+                        endPoint: .bottom
                     )
                 )
             }

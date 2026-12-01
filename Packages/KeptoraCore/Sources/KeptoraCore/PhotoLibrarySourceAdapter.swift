@@ -285,7 +285,9 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
             var family = SHA256(), bytes: Int64 = 0
             for resource in resources {
                 let accumulator = LockedPhotoHasher()
-                try await requestData(for: resource, options: options) { data in _ = accumulator.append(data) }
+                try await requestData(for: resource, options: options, displayName: displayName, allowNetwork: allowNetwork) { data in
+                    _ = accumulator.append(data)
+                }
                 let part = accumulator.finish()
                 family.update(data: Data("\(resource.type.rawValue)|\(part.byteCount)|\(part.digest)|".utf8))
                 bytes += part.byteCount; progress(bytes)
@@ -389,7 +391,7 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
         let resOptions = PHAssetResourceRequestOptions()
         resOptions.isNetworkAccessAllowed = allowNetwork
         let accumulator = LockedPhotoHasher()
-        try await requestData(for: primary, options: resOptions) { chunk in
+        try await requestData(for: primary, options: resOptions, displayName: displayName, allowNetwork: allowNetwork) { chunk in
             progress(accumulator.append(chunk))
         }
         return accumulator.finish()
@@ -463,16 +465,31 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
                     let options = PHImageRequestOptions(); options.isNetworkAccessAllowed = allowNetwork
                     options.deliveryMode = .highQualityFormat; options.version = .current
                     let requestID = PHImageManager.default().requestImageDataAndOrientation(for: photo, options: options) { data, _, _, info in
-                        if let data, let source = CGImageSourceCreateWithData(data as CFData, nil) {
-                            singleShot.resume(returning: PhotoMetadataExtractor.extract(from: source))
-                        } else {
-                            singleShot.resume(throwing: (info?[PHImageErrorKey] as? Error) ?? UniversalScanError.inaccessibleAsset(displayName))
+                        autoreleasepool {
+                            if let data, let source = CGImageSourceCreateWithData(data as CFData, nil) {
+                                singleShot.resume(returning: PhotoMetadataExtractor.extract(from: source))
+                            } else if let error = info?[PHImageErrorKey] as? Error {
+                                singleShot.resume(throwing: Self.mapPhotoKitError(error, displayName: displayName, allowNetwork: allowNetwork))
+                            } else {
+                                singleShot.resume(throwing: UniversalScanError.inaccessibleAsset(displayName))
+                            }
                         }
                     }
                     request.install(requestID)
                 }
             } onCancel: { request.cancel() }
         }
+    }
+
+    private static func mapPhotoKitError(_ error: Error, displayName: String, allowNetwork: Bool) -> Error {
+        if !allowNetwork && isNetworkAccessRequired(error) {
+            return UniversalScanError.networkRequired(displayName)
+        } else if isResourceUnavailable(error) {
+            return UniversalScanError.resourceUnavailable(displayName)
+        } else if isDownloadCancelled(error) {
+            return UniversalScanError.downloadCancelled(displayName)
+        }
+        return error
     }
 
     private static let cachingImageManager = PHCachingImageManager()
@@ -487,7 +504,7 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
               let photo = PhotoLibraryAssetCache.shared.asset(for: localIdentifier) ?? PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
             throw UniversalScanError.inaccessibleAsset(asset.displayName)
         }
-        return try await Self.withTimeout(seconds: 10) {
+        return try await Self.withTimeout(seconds: allowNetwork ? 60 : 10) {
             let options = PHImageRequestOptions()
             options.deliveryMode = .highQualityFormat
             options.resizeMode = .exact
@@ -621,10 +638,10 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
                         }
                     } else if let avAsset {
                         singleShot.resume(returning: avAsset)
-                    } else if allowNetwork {
-                        singleShot.resume(throwing: UniversalScanError.inaccessibleAsset(asset.displayName))
-                    } else {
+                    } else if let inCloud = info?[PHImageResultIsInCloudKey] as? Bool, inCloud, !allowNetwork {
                         singleShot.resume(throwing: UniversalScanError.networkRequired(asset.displayName))
+                    } else {
+                        singleShot.resume(throwing: UniversalScanError.inaccessibleAsset(asset.displayName))
                     }
                 }
                     request.install(requestID)
@@ -665,8 +682,11 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
     private static func requestData(
         for resource: PHAssetResource,
         options: PHAssetResourceRequestOptions,
+        displayName: String = "",
+        allowNetwork: Bool = false,
         dataReceived: @escaping @Sendable (Data) -> Void
     ) async throws {
+        let name = displayName.isEmpty ? resource.originalFilename : displayName
         final class RequestBox: @unchecked Sendable {
             private let lock = NSLock()
             private var requestID: PHAssetResourceDataRequestID?
@@ -696,8 +716,19 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
                     options: options,
                     dataReceivedHandler: dataReceived,
                     completionHandler: { error in
-                        if let error { singleShot.resume(throwing: error) }
-                        else { singleShot.resume(returning: ()) }
+                        if let error {
+                            if !allowNetwork && Self.isNetworkAccessRequired(error) {
+                                singleShot.resume(throwing: UniversalScanError.networkRequired(name))
+                            } else if Self.isResourceUnavailable(error) {
+                                singleShot.resume(throwing: UniversalScanError.resourceUnavailable(name))
+                            } else if Self.isDownloadCancelled(error) {
+                                singleShot.resume(throwing: UniversalScanError.downloadCancelled(name))
+                            } else {
+                                singleShot.resume(throwing: error)
+                            }
+                        } else {
+                            singleShot.resume(returning: ())
+                        }
                     }
                 )
                 box.install(requestID)

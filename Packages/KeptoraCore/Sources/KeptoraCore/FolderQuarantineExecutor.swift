@@ -12,15 +12,6 @@ public actor FolderQuarantineExecutor {
         self.beforeQuarantineMove = beforeQuarantineMove
     }
 
-    public static func verifyAvailableCapacity(at directory: URL, requiredBytes: Int64) -> Bool {
-        guard let values = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
-              let available = values.volumeAvailableCapacityForImportantUsage else {
-            return true
-        }
-        let margin: Int64 = 64 * 1024 * 1024
-        return available >= (requiredBytes + margin)
-    }
-
     public func preflight(root: URL) -> Bool {
         let values = try? root.resourceValues(forKeys: [.isWritableKey, .isDirectoryKey])
         return values?.isDirectory == true && values?.isWritable == true
@@ -36,7 +27,7 @@ public actor FolderQuarantineExecutor {
         }
         guard !selections.isEmpty else { throw UniversalScanError.cleanupNotPermitted("No files were selected.") }
         if !allowPartialFamilies, !LibraryFileFamilies.omittedCompanions(for: selections.map(\.asset)).isEmpty {
-            throw UniversalScanError.cleanupNotPermitted(L10n.tr("Linked files remain outside your selection. Review them before removing this photo."))
+            throw UniversalScanError.cleanupNotPermitted("Linked files remain outside your selection. Review them before removing this photo.")
         }
         if let rootValues = try? root.resourceValues(forKeys: [.isSymbolicLinkKey]), rootValues.isSymbolicLink == true {
             throw UniversalScanError.cleanupNotPermitted("Keptora blocked an item outside the selected source.")
@@ -107,7 +98,7 @@ public actor FolderQuarantineExecutor {
                     }
                 }
                 try validateReviewed([reviewedAssets[index]])
-                try coordinatedMove(from: operation.originalURL, to: operation.quarantineURL)
+                try await coordinatedMove(from: operation.originalURL, to: operation.quarantineURL)
                 completed.append(operation)
                 let afterMove = try await StreamingSHA256.file(at: operation.quarantineURL, progress: { _ in })
                 guard afterMove.digest == operation.expectedDigest else {
@@ -132,7 +123,7 @@ public actor FolderQuarantineExecutor {
                 do {
                     let originalDir = operation.originalURL.deletingLastPathComponent()
                     try FileManager.default.createDirectory(at: originalDir, withIntermediateDirectories: true)
-                    try coordinatedMove(from: operation.quarantineURL, to: operation.originalURL)
+                    try await coordinatedMove(from: operation.quarantineURL, to: operation.originalURL)
                 } catch {
                     rollbackFailed = true
                 }
@@ -142,8 +133,14 @@ public actor FolderQuarantineExecutor {
                 try? saveManifest(record)
                 throw FolderCleanupFailure(record: record, message: L10n.tr("Some files remain in the recovery folder. Reopen this source and restore its recovery record."))
             } else {
-                let remaining = (try? FileManager.default.contentsOfDirectory(atPath: quarantineRoot.path)) ?? []
-                if remaining.allSatisfy({ $0 == "recovery.json" }) {
+                let subpaths = (try? FileManager.default.subpathsOfDirectory(atPath: quarantineRoot.path)) ?? []
+                let hasRemainingFiles = subpaths.contains { subpath in
+                    guard subpath != "recovery.json" else { return false }
+                    var isDir: ObjCBool = false
+                    let full = quarantineRoot.appendingPathComponent(subpath).path
+                    return FileManager.default.fileExists(atPath: full, isDirectory: &isDir) && !isDir.boolValue
+                }
+                if !hasRemainingFiles {
                     try? FileManager.default.removeItem(at: quarantineRoot)
                 }
             }
@@ -162,8 +159,14 @@ public actor FolderQuarantineExecutor {
         guard FileManager.default.fileExists(atPath: directory.path) else { return .init(records: [], issues: []) }
         var records: [FolderQuarantineRecord] = []
         var issues: [FolderRecoveryIssue] = []
-        for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+        let subdirs = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )
+        for url in subdirs {
             try Task.checkCancellation()
+            guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
             let manifest = url.appendingPathComponent("recovery.json")
             do {
                 let record = try JSONDecoder().decode(FolderQuarantineRecord.self, from: Data(contentsOf: manifest))
@@ -200,9 +203,10 @@ public actor FolderQuarantineExecutor {
 
     public func restore(_ record: FolderQuarantineRecord) async throws -> FolderQuarantineRecord {
         guard record.sourceIdentity == nil || record.sourceIdentity == LibraryFileIdentity.key(for: record.sourceRoot) else {
-            throw UniversalScanError.cleanupNotPermitted(L10n.tr("Reconnect the original source before restoring these files."))
+            throw UniversalScanError.cleanupNotPermitted("Reconnect the original source before restoring these files.")
         }
         var pending: [FolderQuarantineOperation] = []
+        var validatedRevisions: [UUID: LibraryFileRevision] = [:]
         let quarantineRoot = record.sourceRoot.appendingPathComponent(".Keptora Quarantine")
             .appendingPathComponent(record.id.uuidString)
         for operation in record.operations {
@@ -218,11 +222,17 @@ public actor FolderQuarantineExecutor {
                 throw UniversalScanError.cleanupNotPermitted("Restore stopped because an original path is occupied or quarantine content is missing.")
             }
             // A crash halfway through restore is resumable if originals match.
-            let fresh = try await StreamingSHA256.file(at: inRecovery ? operation.quarantineURL : operation.originalURL, progress: { _ in })
+            let targetURL = inRecovery ? operation.quarantineURL : operation.originalURL
+            let fresh = try await StreamingSHA256.file(at: targetURL, progress: { _ in })
             guard fresh.digest == operation.expectedDigest else {
                 throw UniversalScanError.cleanupNotPermitted("Restore stopped because recovery content changed.")
             }
-            if inRecovery { pending.append(operation) }
+            if inRecovery {
+                if let rev = LibraryFileRevision.capture(at: operation.quarantineURL) {
+                    validatedRevisions[operation.id] = rev
+                }
+                pending.append(operation)
+            }
         }
         var completed: [FolderQuarantineOperation] = []
         var restored = record
@@ -232,14 +242,19 @@ public actor FolderQuarantineExecutor {
                 try Task.checkCancellation()
                 try FileManager.default.createDirectory(at: operation.originalURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try await beforeRestoreMove?(operation, position)
-                let revision = LibraryFileRevision.capture(at: operation.quarantineURL)
-                let before = try await StreamingSHA256.file(at: operation.quarantineURL, progress: { _ in })
-                guard before.digest == operation.expectedDigest,
-                      revision == LibraryFileRevision.capture(at: operation.quarantineURL),
-                      !FileManager.default.fileExists(atPath: operation.originalURL.path) else {
+                let currentRevision = LibraryFileRevision.capture(at: operation.quarantineURL)
+                let unchangedSincePreflight = beforeRestoreMove == nil && validatedRevisions[operation.id] != nil && validatedRevisions[operation.id] == currentRevision
+                if !unchangedSincePreflight {
+                    let before = try await StreamingSHA256.file(at: operation.quarantineURL, progress: { _ in })
+                    guard before.digest == operation.expectedDigest,
+                          currentRevision == LibraryFileRevision.capture(at: operation.quarantineURL) else {
+                        throw UnifiedLibraryError.selectionChanged
+                    }
+                }
+                guard !FileManager.default.fileExists(atPath: operation.originalURL.path) else {
                     throw UnifiedLibraryError.selectionChanged
                 }
-                try coordinatedMove(from: operation.quarantineURL, to: operation.originalURL)
+                try await coordinatedMove(from: operation.quarantineURL, to: operation.originalURL)
                 completed.append(operation)
                 try await afterRestoreMove?(operation, position)
                 let after = try await StreamingSHA256.file(at: operation.originalURL, progress: { _ in })
@@ -257,8 +272,8 @@ public actor FolderQuarantineExecutor {
             for operation in completed.reversed() {
                 do {
                     try FileManager.default.createDirectory(at: operation.quarantineURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try coordinatedMove(from: operation.originalURL, to: operation.quarantineURL)
-                } catch { rollbackFailed = true }
+                try await coordinatedMove(from: operation.originalURL, to: operation.quarantineURL)
+            } catch { rollbackFailed = true }
             }
             await reconcileAfterCompensation(&restored, isQuarantineRollback: false)
             try? saveManifest(restored)
@@ -317,25 +332,27 @@ public actor FolderQuarantineExecutor {
         }
     }
 
-    private func coordinatedMove(from source: URL, to destination: URL) throws {
-        #if os(macOS) || os(iOS)
-        let coordinator = NSFileCoordinator(filePresenter: nil)
-        var coordinationError: NSError?
-        var operationError: Error?
-        coordinator.coordinate(
-            writingItemAt: source,
-            options: .forMoving,
-            writingItemAt: destination,
-            options: [],
-            error: &coordinationError
-        ) { coordinatedSource, coordinatedDestination in
-            do { try FileManager.default.moveItem(at: coordinatedSource, to: coordinatedDestination) }
-            catch { operationError = error }
-        }
-        if let coordinationError { throw coordinationError }
-        if let operationError { throw operationError }
-        #else
-        try FileManager.default.moveItem(at: source, to: destination)
-        #endif
+    private func coordinatedMove(from source: URL, to destination: URL) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            #if os(macOS) || os(iOS)
+            let coordinator = NSFileCoordinator(filePresenter: nil)
+            var coordinationError: NSError?
+            var operationError: Error?
+            coordinator.coordinate(
+                writingItemAt: source,
+                options: .forMoving,
+                writingItemAt: destination,
+                options: [],
+                error: &coordinationError
+            ) { coordinatedSource, coordinatedDestination in
+                do { try FileManager.default.moveItem(at: coordinatedSource, to: coordinatedDestination) }
+                catch { operationError = error }
+            }
+            if let coordinationError { throw coordinationError }
+            if let operationError { throw operationError }
+            #else
+            try FileManager.default.moveItem(at: source, to: destination)
+            #endif
+        }.value
     }
 }

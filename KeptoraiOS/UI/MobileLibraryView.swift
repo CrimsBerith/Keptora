@@ -154,11 +154,6 @@ struct MobileSourceLibraryView: View {
                 if let url { store.connectFolder(url) }
             }
         }
-        .task {
-            if isStartupSetup, LibraryAccessPolicy.shouldRequestPhotosAtStartup(store.authorization) {
-                await store.connectPhotos()
-            }
-        }
         .alert("Photos Access Needed", isPresented: $store.isShowingPhotosPermissionHelp) {
             if store.canOpenPhotosSettings {
                 Button("Open Settings") { store.openPhotosSettings() }

@@ -81,52 +81,70 @@ final class KeptoraUITests: XCTestCase {
     func testAppStoreScreenshotsWithCorpus() throws {
         // Run with TEST_RUNNER_KEPTORA_STORE_SCREENSHOTS=1.
         guard ProcessInfo.processInfo.environment["KEPTORA_STORE_SCREENSHOTS"] == "1" else { throw XCTSkip("Store screenshots run on request only") }
-        let corpus = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("AppStore/Generated/Keptora_Review_Corpus")
-        let container = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Containers/com.alfagolab.keptora/Data/tmp")
-        guard FileManager.default.fileExists(atPath: corpus.path) else { throw XCTSkip("Review corpus not found") }
-        for language in ["en", "tr"] {
-            let fixtureID = UUID().uuidString
-            let root = container.appendingPathComponent("KeptoraMacUI-" + fixtureID)
-            let camera = root.appendingPathComponent("Camera"), files = root.appendingPathComponent("Files")
-            for folder in [camera, files] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-            let placements: [(String, URL)] = [
-                ("Exact/Family_Original.jpg", camera), ("Exact/Beach_Original.jpg", camera), ("Similar/Sunset_1.jpg", camera),
-                ("Similar/Sunset_2.jpg", camera), ("Similar/Sunset_3.jpg", camera), ("Families/DSC_0001.jpg", camera),
-                ("Exact/Poster.png", camera), ("Exact/Family_Copy_1.jpg", files), ("Exact/Family_Copy_2.jpg", files),
-                ("Exact/Beach_Copy.jpg", files), ("Exact/Poster copy.png", files), ("Families/DSC_0001_Edit.jpg", files)
-            ]
-            for (path, folder) in placements {
-                let source = corpus.appendingPathComponent(path)
-                try? FileManager.default.copyItem(at: source, to: folder.appendingPathComponent(source.lastPathComponent))
+        let app = XCUIApplication()
+        app.launchEnvironment["KEPTORA_UI_TESTING"] = "1"
+        app.launchArguments = ["-portfolioUITesting", "-keptoraUnifiedMacUITesting", "-keptoraPhotosDeniedUITesting",
+                               "-keptoraStoreScreenshotWindow", "-AppleLanguages", "(en)", "-Keptora.AppLanguage", "en"]
+        app.launchEnvironment["KEPTORA_MAC_FIXTURE_ID"] = "StoreCorpus"
+        app.launch(); app.activate()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 15))
+        let scan = app.buttons["mac.archive.scanAll"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 15)); waitForEnabled(scan); scan.click()
+        let results = app.descendants(matching: .any)["mac.archive.results.copies"].firstMatch
+        XCTAssertTrue(results.waitForExistence(timeout: 120))
+        Thread.sleep(forTimeInterval: 1.5)
+        saveWindowShot(window, name: "01_Keptora_Home_Overview")
+
+        let extra = openUnifiedCopies(app)
+        extra.click()
+        Thread.sleep(forTimeInterval: 1.0)
+        saveWindowShot(window, name: "02_Keptora_Exact_Duplicates")
+
+        let similar = app.descendants(matching: .any)["mac.archive.results.similar"].firstMatch
+        if similar.waitForExistence(timeout: 5) {
+            similar.click()
+            let simCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "mac.archive.asset.")).firstMatch
+            if simCard.waitForExistence(timeout: 8) {
+                simCard.rightClick()
+                let compareItem = app.menuItems["Compare Group"].firstMatch
+                if compareItem.waitForExistence(timeout: 5) {
+                    compareItem.click()
+                    _ = app.buttons["Done"].waitForExistence(timeout: 5)
+                    Thread.sleep(forTimeInterval: 1.0)
+                    saveWindowShot(window, name: "03_Keptora_Similar_Comparison")
+                    if app.buttons["Done"].exists { app.buttons["Done"].click() }
+                    else { app.typeKey(.escape, modifierFlags: []) }
+                    Thread.sleep(forTimeInterval: 0.5)
+                }
             }
-            let app = XCUIApplication()
-            app.launchEnvironment["KEPTORA_UI_TESTING"] = "1"
-            app.launchArguments = ["-portfolioUITesting", "-keptoraUnifiedMacUITesting", "-keptoraPhotosDeniedUITesting",
-                                   "-keptoraStoreScreenshotWindow", "-AppleLanguages", "(\(language))", "-Keptora.AppLanguage", language]
-            app.launchEnvironment["KEPTORA_MAC_FIXTURE_ID"] = fixtureID
-            app.launch(); app.activate()
-            let window = app.windows.firstMatch
-            XCTAssertTrue(window.waitForExistence(timeout: 15))
-            let scan = app.buttons["mac.archive.scanAll"]
-            XCTAssertTrue(scan.waitForExistence(timeout: 15)); waitForEnabled(scan); scan.click()
-            let results = app.buttons["mac.archive.results.copies"]
-            XCTAssertTrue(results.waitForExistence(timeout: 120))
-            Thread.sleep(forTimeInterval: 1.5)
-            saveWindowShot(window, name: "\(language)_01_library")
-            results.click()
-            let extra = app.buttons["mac.archive.selectExtraCopies"]
-            XCTAssertTrue(extra.waitForExistence(timeout: 10)); waitForEnabled(extra); extra.click()
-            Thread.sleep(forTimeInterval: 1.0)
-            saveWindowShot(window, name: "\(language)_02_copies_selected")
-            app.buttons["mac.archive.reviewSelection"].click()
-            XCTAssertTrue(app.buttons["mac.archive.review.remove"].waitForExistence(timeout: 5))
-            Thread.sleep(forTimeInterval: 1.0)
-            saveWindowShot(window, name: "\(language)_03_review")
-            app.typeKey(.escape, modifierFlags: [])
-            app.terminate()
         }
+
+        let copiesLink = app.descendants(matching: .any)["mac.archive.results.copies"].firstMatch
+        if copiesLink.waitForExistence(timeout: 3) { copiesLink.click() }
+        let review = app.buttons["mac.archive.reviewSelection"]
+        if !review.isEnabled { openUnifiedCopies(app).click() }
+        review.click()
+        let remove = app.buttons["mac.archive.review.remove"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.8)
+        saveWindowShot(window, name: "04_Keptora_Safety_Plan")
+
+        remove.click()
+        confirmUnifiedRemoval(app)
+        app.buttons["mac.sidebar.history"].click()
+        _ = app.buttons["Restore Files"].waitForExistence(timeout: 8)
+        Thread.sleep(forTimeInterval: 0.8)
+        saveWindowShot(window, name: "05_Keptora_History_Restore")
+
+        let paywallBtn = app.buttons["mac.paywall.open"].firstMatch
+        XCTAssertTrue(paywallBtn.waitForExistence(timeout: 5))
+        paywallBtn.click()
+        _ = app.buttons["mac.paywall.dismiss"].waitForExistence(timeout: 5)
+        Thread.sleep(forTimeInterval: 0.8)
+        saveWindowShot(window, name: "06_Keptora_Privacy_Pro")
+        app.typeKey(.escape, modifierFlags: [])
+        app.terminate()
     }
     private func saveWindowShot(_ window: XCUIElement, name: String) {
         let image = window.screenshot()
@@ -173,7 +191,8 @@ final class KeptoraUITests: XCTestCase {
             // Narrow windows show the Library view picker as a pop-up menu.
             let menu = app.popUpButtons["mac.archive.libraryView"]
             XCTAssertTrue(menu.waitForExistence(timeout: 5)); menu.click()
-            app.menuItems["Exact Copies"].click()
+            let exactCopies = app.menuItems["Exact Copies"]
+            XCTAssertTrue(exactCopies.waitForExistence(timeout: 10)); exactCopies.click()
         }
         let copies = app.buttons["mac.archive.selectExtraCopies"]
         XCTAssertTrue(copies.waitForExistence(timeout: 10)); waitForEnabled(copies)
@@ -216,7 +235,9 @@ final class KeptoraUITests: XCTestCase {
         let app = launchUnifiedMacFixture(conflict: true)
         app.buttons["mac.archive.scanAll"].click()
         let copies = openUnifiedCopies(app); copies.click()
-        app.buttons["mac.archive.reviewSelection"].click(); app.buttons["mac.archive.review.remove"].click()
+        let review = app.buttons["mac.archive.reviewSelection"]
+        XCTAssertTrue(review.waitForExistence(timeout: 10)); review.click()
+        app.buttons["mac.archive.review.remove"].click()
         confirmUnifiedRemoval(app); app.buttons["mac.sidebar.history"].click()
         let restore = app.buttons["Restore Files"]
         XCTAssertTrue(restore.waitForExistence(timeout: 10)); restore.click()
