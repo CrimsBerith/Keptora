@@ -132,7 +132,9 @@ jobs:
 
   native-ios:
     runs-on: macos-26
-    timeout-minutes: 35
+    # Simulator prep + build (~12 min), Debug tests (~14 min) and the ReleaseTesting build and
+    # tests (up to 10 min) do not fit in 35 minutes on macos-26 runners.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - name: Prepare iPhone simulator with actual media
