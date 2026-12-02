@@ -1732,6 +1732,22 @@ struct MobileSelectionReviewSheet: View {
     @State private var leaveLinkedFiles = false
     @State private var isExecutingCleanup = false
     private var reviewedItems: [UniversalMediaAsset] { review.items }
+    /// Split out of the list body: inline, this row made the type checker time out on Xcode 26.
+    @ViewBuilder
+    private func sourceRemovalRow(_ source: LibrarySource) -> some View {
+        let count = reviewedItems.reduce(0) { $1.sourceID == source.id ? $0 + 1 : $0 }
+        if count > 0 {
+            let countText: String = count.formatted(.number.locale(L10n.currentLocale))
+            let destination: LocalizedStringKey = source.kind == .photos ? "Recently Deleted in Photos" : "Recovery Folder"
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: source.localizedScanTitle + " · " + countText)
+                    .font(.body)
+                Text(destination)
+                    .font(.subheadline)
+                    .foregroundStyle(MobileKeptoraDesign.secondaryInk)
+            }
+        }
+    }
     private var summary: MediaSelectionSummary { MediaSelectionSummary(reviewedItems) }
     private var hasUnavailableSelection: Bool {
         !store.unresolvedSelectionIDs.intersection(store.selectedLibraryIDs).isEmpty
@@ -1798,17 +1814,7 @@ struct MobileSelectionReviewSheet: View {
 
                 Section {
                     ForEach(store.connectedSources) { source in
-                        let items = reviewedItems.filter { $0.sourceID == source.id }
-                        if !items.isEmpty {
-                            let itemCountText: String = items.count.formatted(.number.locale(L10n.currentLocale))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(source.localizedScanTitle + " · " + itemCountText)
-                                    .font(.body)
-                                Text(source.kind == .photos ? LocalizedStringKey("Recently Deleted in Photos") : LocalizedStringKey("Recovery Folder"))
-                                    .font(.subheadline)
-                                    .foregroundStyle(MobileKeptoraDesign.secondaryInk)
-                            }
-                        }
+                        sourceRemovalRow(source)
                     }
                     DisclosureGroup("Recovery Details") {
                         Text("Photos items move to Recently Deleted and iCloud changes sync across devices. Files move to a recovery folder on the same storage; this does not free disk space. Completed steps appear in History if cleanup stops partway.").font(.footnote).foregroundStyle(MobileKeptoraDesign.secondaryInk)
