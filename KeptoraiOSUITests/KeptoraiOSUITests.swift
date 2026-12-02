@@ -160,7 +160,7 @@ final class KeptoraiOSUITests: XCTestCase {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline, !ready.exists {
-            if let allow = Self.fullAccessLabels.lazy.map({ springboard.buttons[$0] }).first(where: \.exists) {
+            if let allow = Self.fullAccessLabels.lazy.map({ springboard.buttons[$0].firstMatch }).first(where: \.exists) {
                 allow.tap()
                 return
             }
@@ -800,11 +800,28 @@ final class KeptoraiOSUITests: XCTestCase {
         next.tap()
         let continueSetup = app.buttons["ios.sourceSetup.continue"]
         if continueSetup.waitForExistence(timeout: 10) {
-            let photosButton = app.buttons["library.source.photos"]
-            if photosButton.waitForExistence(timeout: 3) && photosButton.isHittable {
+            // The library page behind the setup sheet has its own "library.source.photos" button;
+            // use the one inside the setup sheet.
+            let setup = app.descendants(matching: .any)["ios.sourceSetup"].firstMatch
+            let photosButton = setup.buttons["library.source.photos"].firstMatch
+            // The system Photos prompt can be hosted outside SpringBoard; let XCTest's interruption
+            // handling pick its full-access button too.
+            let monitor = addUIInterruptionMonitor(withDescription: "Photos access") { alert in
+                let full = alert.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'full' OR label CONTAINS[c] 'tam' OR label CONTAINS[c] 'voll' OR label CONTAINS[c] 'complet'")).firstMatch
+                guard full.exists else { return false }
+                full.tap(); return true
+            }
+            defer { removeUIInterruptionMonitor(monitor) }
+            if photosButton.waitForExistence(timeout: 5) {
                 photosButton.tap()
             }
-            allowPhotosAccessIfPrompted(until: app.staticTexts["Access granted"], timeout: 15)
+            // Photos is connected once its card is replaced by the scan-sources summary.
+            let connected = setup.staticTexts["sources.summary"].firstMatch
+            allowPhotosAccessIfPrompted(until: connected, timeout: 15)
+            // A harmless tap on the title gives the interruption monitor a chance to run.
+            let title = app.staticTexts["Connect your library"]
+            if !connected.exists && title.exists { title.tap() }
+            _ = connected.waitForExistence(timeout: 10)
             saveScreenshot(app, name: "Walkthrough 4 — source setup")
             let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: continueSetup)
             _ = XCTWaiter.wait(for: [enabled], timeout: 20)
@@ -818,6 +835,12 @@ final class KeptoraiOSUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 90), .completed)
         saveScreenshot(app, name: "Walkthrough 7 — scan finished")
         let copies = app.buttons["archive.results.copies"]
+        // The copy and review steps need a library with exact copies (see
+        // Scripts/generate_ios_simulator_photos.swift); a stock simulator library has none.
+        guard copies.waitForExistence(timeout: 5) else {
+            XCTAssertTrue(app.staticTexts["No copies or similar photos found."].exists)
+            return
+        }
         reveal(copies, in: app, scrollDown: true); copies.tap()
         saveScreenshot(app, name: "Walkthrough 8 — exact copies")
         let extra = app.buttons["archive.selectExtraCopies"]
