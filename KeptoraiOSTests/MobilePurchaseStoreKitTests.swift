@@ -47,15 +47,26 @@ final class MobilePurchaseStoreKitTests: XCTestCase {
 
     private func buyLifetimeProduct() async throws {
         let id = AppStoreConfiguration.defaultLifetimeProductID
-        _ = try await Product.products(for: [id])
-        do {
-            _ = try session.buyProduct(productIdentifier: id)
-        } catch {
-            try await Task.sleep(nanoseconds: 500_000_000)
-            _ = try session.buyProduct(productIdentifier: id)
+        // On a cold CI simulator the local StoreKit environment can take a few seconds to serve the
+        // product; until then `buyProduct` throws SKInternalErrorDomain 3. Wait for the product, then
+        // retry the purchase a few times before failing.
+        for _ in 0..<20 {
+            if let products = try? await Product.products(for: [id]), !products.isEmpty { break }
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+        var lastError: Error?
+        for attempt in 0..<5 {
+            do {
+                _ = try session.buyProduct(productIdentifier: id)
+                return
+            } catch {
+                lastError = error
+                try await Task.sleep(nanoseconds: UInt64(500_000_000 * (attempt + 1)))
+            }
         }
         // SKTestSession records the transaction locally; `AppStore.sync()` is not needed here and
         // can block indefinitely in the iOS Simulator test host waiting for an Apple Account sheet.
+        throw lastError ?? CancellationError()
     }
 
     func testProductLoadingAndInitialState() async {
