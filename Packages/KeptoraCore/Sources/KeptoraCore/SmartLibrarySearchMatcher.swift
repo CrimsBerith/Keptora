@@ -384,10 +384,8 @@ public struct SmartLibrarySearchMatcher: Sendable {
         }
 
         // 3. File Path Match (for Folder / File Provider items)
-        if case .file(let url) = asset.reference {
-            if containsSearchToken(url.path, token: token) {
-                return true
-            }
+        if case .file(let url) = asset.reference, containsSearchToken(url.path, token: token) {
+            return true
         }
 
         // 4. Camera & Equipment Match
@@ -420,33 +418,19 @@ public struct SmartLibrarySearchMatcher: Sendable {
         }
 
         // 6. Media Flags & Subtypes
-        if token == "favori" || token == "favorite" || token == "fav" || token == "star" || token == "yildiz" {
-            if asset.isFavorite { return true }
-        }
-        if token == "video" || token == "videolar" || token == "film" || token == "movie" {
-            if asset.mediaKind == .video { return true }
-        }
-        if token == "fotograf" || token == "photo" || token == "image" || token == "resim" {
-            if asset.mediaKind == .image { return true }
-        }
-        if token == "screenshot" || token == "ss" {
-            if asset.context?.isScreenshot == true { return true }
-        }
-        if token == "canli" || token == "live" {
-            if asset.context?.isLivePhoto == true { return true }
-        }
-        if token == "seri" || token == "burst" {
-            if asset.context?.burstID != nil { return true }
-        }
+        if (token == "favori" || token == "favorite" || token == "fav" || token == "star" || token == "yildiz"), asset.isFavorite { return true }
+        if (token == "video" || token == "videolar" || token == "film" || token == "movie"), asset.mediaKind == .video { return true }
+        if (token == "fotograf" || token == "photo" || token == "image" || token == "resim"), asset.mediaKind == .image { return true }
+        if (token == "screenshot" || token == "ss"), asset.context?.isScreenshot == true { return true }
+        if (token == "canli" || token == "live"), asset.context?.isLivePhoto == true { return true }
+        if (token == "seri" || token == "burst"), asset.context?.burstID != nil { return true }
 
         // 7. Geographic Location & Place Names (Cities, Landmarks, Travel Destinations)
         if let location = asset.context?.location {
-            for dest in destinationAreas {
-                if dest.contains(lat: location.latitude, lon: location.longitude) {
-                    if dest.keywords.contains(where: { matchesKeyword(token, $0) }) {
-                        return true
-                    }
-                }
+            for dest in destinationAreas
+            where dest.contains(lat: location.latitude, lon: location.longitude)
+                && dest.keywords.contains(where: { matchesKeyword(token, $0) }) {
+                return true
             }
         }
 

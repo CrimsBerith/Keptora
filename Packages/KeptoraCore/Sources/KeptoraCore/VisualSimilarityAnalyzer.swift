@@ -149,8 +149,10 @@ public actor VisualSimilarityAnalyzer {
                 // Every member must still be visually close. This prevents a chain
                 // of intermediate shots from merging two distinct scenes.
                 guard visionOnly || qualityAssessments[asset.id]?.state == .evaluated else { continue }
-                let assetW = asset.pixelWidth, assetH = asset.pixelHeight
-                let repW = rep.members[0].pixelWidth, repH = rep.members[0].pixelHeight
+                let assetW = asset.pixelWidth
+                let assetH = asset.pixelHeight
+                let repW = rep.members[0].pixelWidth
+                let repH = rep.members[0].pixelHeight
                 if assetW > 0, assetH > 0, repW > 0, repH > 0 {
                     let aspect = Double(assetW) / Double(assetH)
                     let repAspect = Double(repW) / Double(repH)

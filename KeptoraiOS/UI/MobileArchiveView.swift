@@ -708,7 +708,7 @@ struct MobileLibraryView: View {
         .sensoryFeedback(.impact(weight: .medium), trigger: store.decisions)
         .alert("Photos Access Needed", isPresented: Binding(get: { store.isShowingPhotosPermissionHelp && !sources }, set: { if !$0 { DispatchQueue.main.async { store.isShowingPhotosPermissionHelp = false } } })) {
             if store.canOpenPhotosSettings { Button("Open Settings") { store.openPhotosSettings() }.accessibilityIdentifier("ios.photosPermission.openSettings") }
-            Button("Not Now", role: .cancel) { }.accessibilityIdentifier("ios.photosPermission.notNow")
+            Button("Not Now", role: .cancel) { /* the binding hides the alert */ }.accessibilityIdentifier("ios.photosPermission.notNow")
         } message: { Text(store.photosPermissionHelpMessage) }
         .task(id: search) {
             if search.isEmpty {
@@ -718,7 +718,9 @@ struct MobileLibraryView: View {
             do {
                 try await Task.sleep(nanoseconds: 120_000_000)
                 debouncedSearch = search
-            } catch {}
+            } catch {
+                // Cancelled by a newer keystroke; that task applies its own search.
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ios.page.archive")

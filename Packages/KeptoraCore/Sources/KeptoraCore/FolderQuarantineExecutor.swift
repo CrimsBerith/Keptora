@@ -33,10 +33,9 @@ public actor FolderQuarantineExecutor {
             throw UniversalScanError.cleanupNotPermitted("Keptora blocked an item outside the selected source.")
         }
         let quarantineBase = root.appendingPathComponent(".Keptora Quarantine", isDirectory: true)
-        if FileManager.default.fileExists(atPath: quarantineBase.path) {
-            if let baseValues = try? quarantineBase.resourceValues(forKeys: [.isSymbolicLinkKey]), baseValues.isSymbolicLink == true {
-                throw UniversalScanError.cleanupNotPermitted("Keptora blocked an item outside the selected source.")
-            }
+        if FileManager.default.fileExists(atPath: quarantineBase.path),
+           let baseValues = try? quarantineBase.resourceValues(forKeys: [.isSymbolicLinkKey]), baseValues.isSymbolicLink == true {
+            throw UniversalScanError.cleanupNotPermitted("Keptora blocked an item outside the selected source.")
         }
         let planID = UUID()
         let quarantineRoot = quarantineBase
@@ -223,7 +222,7 @@ public actor FolderQuarantineExecutor {
             }
             // A crash halfway through restore is resumable if originals match.
             let targetURL = inRecovery ? operation.quarantineURL : operation.originalURL
-            let fresh = try await StreamingSHA256.file(at: targetURL, progress: { _ in })
+            let fresh = try await StreamingSHA256.file(at: targetURL, progress: { _ in /* restore verification reports no progress */ })
             guard fresh.digest == operation.expectedDigest else {
                 throw UniversalScanError.cleanupNotPermitted("Restore stopped because recovery content changed.")
             }

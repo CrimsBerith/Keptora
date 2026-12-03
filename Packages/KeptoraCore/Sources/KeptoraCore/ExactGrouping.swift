@@ -137,7 +137,8 @@ public actor UniversalExactScanner {
         var pendingEntriesCount = 0
         var lastProgressEmission = Date.distantPast
         // Bumped only when a fingerprint gains a second member, so unchanged groups are not resent.
-        var groupRevision = 0, emittedGroupRevision = 0
+        var groupRevision = 0
+        var emittedGroupRevision = 0
 
         func add(_ fingerprint: UniversalExactFingerprint, _ item: UniversalMediaAsset) {
             groupsByFingerprint[fingerprint, default: []].append(item)
@@ -509,8 +510,14 @@ private struct PortableSHA256 {
             let s1 = ((w[i - 2] >> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >> 10)
             w[i] = w[i - 16] &+ s0 &+ w[i - 7] &+ s1
         }
-        var a = state[0], b = state[1], c = state[2], d = state[3]
-        var e = state[4], f = state[5], g = state[6], h = state[7]
+        var a = state[0]
+        var b = state[1]
+        var c = state[2]
+        var d = state[3]
+        var e = state[4]
+        var f = state[5]
+        var g = state[6]
+        var h = state[7]
         for i in 0..<64 {
             let s1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7))
             let ch = (e & f) ^ ((~e) & g)

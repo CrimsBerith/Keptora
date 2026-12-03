@@ -910,7 +910,7 @@ final class MobileKeptoraStore: ObservableObject {
         }
     }
 
-    private func ensureSavedSelectionLoaded(for requestedSource: SourceSelection) async {
+    private func ensureSavedSelectionLoaded(for _: SourceSelection) async {
         if !archivedSelectionLoaded {
             pendingSelection = await selectionArchive.load()
             archivedSelectionLoaded = true
@@ -1152,7 +1152,7 @@ final class MobileKeptoraStore: ObservableObject {
                     reviewedFingerprints: scanFingerprintsByAssetID
                 )
             },
-            onSuccess: {}
+            onSuccess: { /* a single-item removal leaves the multi-selection untouched */ }
         )
     }
     #endif

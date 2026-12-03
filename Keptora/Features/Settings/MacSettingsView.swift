@@ -70,7 +70,7 @@ struct MacSettingsView: View {
                             cacheCleared = true
                         }
                     }
-                    Button("Cancel", role: .cancel) {}
+                    Button("Cancel", role: .cancel) { /* closing the alert is the whole action */ }
                 } message: {
                     Text("Your photos and decisions are not touched. Thumbnails reload as needed, and the next scan may take longer while fingerprints are recomputed.")
                 }
