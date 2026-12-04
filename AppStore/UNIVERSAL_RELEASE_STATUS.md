@@ -1,4 +1,4 @@
-# Keptora 1.0.3 Universal Release Candidate Status (macOS & iOS)
+# Keptora 1.0.4 Universal Release Candidate Status (macOS & iOS)
 
 Güncellendi: 1 Aralık 2026 (Pre-Submission Release Candidate)
 
@@ -7,7 +7,7 @@ Güncellendi: 1 Aralık 2026 (Pre-Submission Release Candidate)
 - **Platform:** macOS 13.0+ & iOS 17.0+ (Evrensel Tek Kimlik, yalnızca iPhone + Mac)
 - **Bundle Identifier:** `com.alfagolab.keptora` (Mac & iOS eşit)
 - **Development Team:** `ZSRUTGX74S` (KAGAN KARTAL BABAHAN)
-- **Sürüm / Derleme:** `1.0.3 (191)`
+- **Sürüm / Derleme:** `1.0.4 (191)`
 - **Durum:** Yerel kalite kapıları, ekran görüntüleri, StoreKit 2 entegrasyonu ve imzalı Release arşiv doğrulamaları tamamlanmış yüklemeye hazır aday (App Store Connect portalı ve fiziksel cihaz/sandbox son adımları dışsaldır).
 - **App Store URL:** `https://apps.apple.com/us/app/keptora/id6815902595`
 - **Hedef Cihaz Ailesi:** Apple Silicon / Intel Mac (`arm64` / `x86_64`) & iPhone (`1320×2868` 6.9", `1284×2778` 6.5")

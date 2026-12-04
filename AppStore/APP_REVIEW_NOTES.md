@@ -1,8 +1,8 @@
-# Keptora 1.0.3 (191) App Review Notes
+# Keptora 1.0.4 (191) App Review Notes
 
 ## Product and platforms
 
-Keptora is a universal iPhone and Mac photo and video cleaner (`1.0.3`, build `191`). People browse their Apple Photos library or a folder they choose, select any items manually or with suggestions (exact copies, very similar shots, screenshots, large videos, Live Photos, blurry or dark photos), swipe through items safely with **Swipe Clean**, review the selection, and remove it. The same non-consumable Keptora Pro entitlement is used on both platforms. There is no account, advertising, analytics SDK or photo upload.
+Keptora is a universal iPhone and Mac photo and video cleaner (`1.0.4`, build `191`). People browse their Apple Photos library or a folder they choose, select any items manually or with suggestions (exact copies, very similar shots, screenshots, large videos, Live Photos, blurry or dark photos), swipe through items safely with **Swipe Clean**, review the selection, and remove it. The same non-consumable Keptora Pro entitlement is used on both platforms. There is no account, advertising, analytics SDK or photo upload.
 
 ## Safety rules
 

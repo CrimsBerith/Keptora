@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "release": {
-    "marketing_version": "1.0.3",
+    "marketing_version": "1.0.4",
     "build_number": "191",
     "release_mode": "automatic",
     "minimum_macos": "13.0",
