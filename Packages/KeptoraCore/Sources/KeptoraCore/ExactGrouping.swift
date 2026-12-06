@@ -137,7 +137,8 @@ public actor UniversalExactScanner {
         var pendingEntriesCount = 0
         var lastProgressEmission = Date.distantPast
         // Bumped only when a fingerprint gains a second member, so unchanged groups are not resent.
-        var groupRevision = 0, emittedGroupRevision = 0
+        var groupRevision = 0
+        var emittedGroupRevision = 0
 
         func add(_ fingerprint: UniversalExactFingerprint, _ item: UniversalMediaAsset) {
             groupsByFingerprint[fingerprint, default: []].append(item)
@@ -176,6 +177,7 @@ public actor UniversalExactScanner {
         var dimCounts: [String: Int] = [:]
         var dimHasUnknownByteCount: Set<String> = []
         var unknownDimensionKinds: Set<UniversalMediaKind> = []
+        var phase1Cached: [String: MediaFingerprintDiskCache.CacheEntry] = [:]
         var coarseCounts: [UInt64: Int] = [:]
         for (_, ch) in coarseHashes where ch != 0 && ch != UInt64.max {
             coarseCounts[ch, default: 0] += 1
@@ -187,7 +189,6 @@ public actor UniversalExactScanner {
             try Task.checkCancellation()
             if index % 64 == 0 { await Task.yield() }
             let hasUnknownDim = asset.pixelWidth == 0 || asset.pixelHeight == 0
-            if hasUnknownDim { unknownDimensionKinds.insert(asset.mediaKind) }
 
             let safeDuration = (asset.duration?.isFinite == true) ? Int(max(0, asset.duration!)) : 0
             let dimSig = "d:\(asset.mediaKind.rawValue):\(asset.pixelWidth)x\(asset.pixelHeight):\(safeDuration)"
@@ -201,6 +202,7 @@ public actor UniversalExactScanner {
             } else if let byteCount = asset.byteCount, byteCount > 0 {
                 sig = "s:\(byteCount)"
             } else if let prior = resumableEntries[asset.id],
+                      Self.sameRevision(asset, prior.sourceAsset),
                       (prior.fingerprint.byteCount > 0 || (prior.fingerprintedAsset.byteCount ?? 0) > 0) {
                 let b = prior.fingerprint.byteCount > 0 ? prior.fingerprint.byteCount : (prior.fingerprintedAsset.byteCount ?? 0)
                 sig = "s:\(b)"
@@ -213,9 +215,13 @@ public actor UniversalExactScanner {
                     sig = dimSig
                 }
             } else if let cached = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.exact), cached.byteCount > 0 {
+                phase1Cached[asset.id] = cached
                 sig = "s:\(cached.byteCount)"
             } else {
                 sig = dimSig
+            }
+            if hasUnknownDim {
+                unknownDimensionKinds.insert(asset.mediaKind)
             }
             assetSignatures[asset.id] = sig
             signatureCounts[sig, default: 0] += 1
@@ -258,7 +264,7 @@ public actor UniversalExactScanner {
                 add(fingerprint, fingerprintedAsset)
                 completedEntries.append(.init(sourceAsset: asset, fingerprintedAsset: fingerprintedAsset, fingerprint: fingerprint))
                 await MediaFingerprintDiskCache.shared.store(asset: asset, algorithm: MediaAnalysisVersion.exact,
-                    entry: .init(assetID: asset.id, digest: fingerprint.digest, byteCount: fingerprint.byteCount))
+                    entry: .init(assetID: asset.id, digest: fingerprint.digest, byteCount: fingerprint.byteCount, fingerprintAlgorithm: fingerprint.algorithm))
                 pendingEntriesCount += 1
                 emitCheckpointIfNeeded()
             } catch is CancellationError {
@@ -323,9 +329,19 @@ public actor UniversalExactScanner {
                 }
             }
 
-            if let cached = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.exact), !cached.digest.hasPrefix("unique:") {
+            let cachedEntry: MediaFingerprintDiskCache.CacheEntry?
+            if let inMemory = phase1Cached[asset.id] {
+                cachedEntry = inMemory
+            } else {
+                cachedEntry = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.exact)
+            }
+            if let cached = cachedEntry, !cached.digest.hasPrefix("unique:") {
                 metrics.cacheHits += 1
-                let fingerprint = UniversalExactFingerprint(digest: cached.digest, byteCount: cached.byteCount)
+                let fingerprint = UniversalExactFingerprint(
+                    algorithm: cached.fingerprintAlgorithm ?? "sha256-v1",
+                    digest: cached.digest,
+                    byteCount: cached.byteCount
+                )
                 let updated = asset.with(byteCount: cached.byteCount, requiresNetwork: false)
                 add(fingerprint, updated)
                 completedEntries.append(.init(sourceAsset: asset, fingerprintedAsset: updated, fingerprint: fingerprint))
@@ -373,8 +389,11 @@ enum StreamingSHA256 {
         // cancelling a scan would keep hashing a multi-gigabyte file to the end.
         let work = Task.detached(priority: .utility) { () -> UniversalExactFingerprint in
             #if os(macOS) || os(iOS)
+            var localURL = url
+            localURL.removeCachedResourceValue(forKey: .isUbiquitousItemKey)
+            localURL.removeCachedResourceValue(forKey: .ubiquitousItemDownloadingStatusKey)
             let keys: Set<URLResourceKey> = [.isRegularFileKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
-            let values = try url.resourceValues(forKeys: keys)
+            let values = try localURL.resourceValues(forKeys: keys)
             guard values.isRegularFile == true else { throw UniversalScanError.inaccessibleAsset(url.lastPathComponent) }
             if values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus != .current {
                 throw UniversalScanError.networkRequired(url.lastPathComponent)
@@ -491,8 +510,14 @@ private struct PortableSHA256 {
             let s1 = ((w[i - 2] >> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >> 10)
             w[i] = w[i - 16] &+ s0 &+ w[i - 7] &+ s1
         }
-        var a = state[0], b = state[1], c = state[2], d = state[3]
-        var e = state[4], f = state[5], g = state[6], h = state[7]
+        var a = state[0]
+        var b = state[1]
+        var c = state[2]
+        var d = state[3]
+        var e = state[4]
+        var f = state[5]
+        var g = state[6]
+        var h = state[7]
         for i in 0..<64 {
             let s1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7))
             let ch = (e & f) ^ ((~e) & g)

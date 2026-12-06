@@ -60,18 +60,18 @@ struct MobileSettingsView: View {
                         }
                         .buttonStyle(MobilePrimaryButtonStyle())
                         .accessibilityIdentifier("ios.settings.showPaywall")
-                    }
 
-                    Button {
-                        isRedeemingOfferCode = true
-                    } label: {
-                        Text("Redeem Pro Code")
-                            .frame(maxWidth: .infinity, minHeight: MobileKeptoraDesign.minimumTouchTarget, alignment: .leading)
-                            .contentShape(Rectangle())
+                        Button {
+                            isRedeemingOfferCode = true
+                        } label: {
+                            Text("Redeem Pro Code")
+                                .frame(maxWidth: .infinity, minHeight: MobileKeptoraDesign.minimumTouchTarget, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                            .disabled(purchase.isWorking)
+                            .accessibilityIdentifier("ios.settings.redeemProCode")
                     }
-                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                        .disabled(purchase.isWorking)
-                        .accessibilityIdentifier("ios.settings.redeemProCode")
 
                     Button {
                         Task { await purchase.restore() }
@@ -123,15 +123,15 @@ struct MobileSettingsView: View {
                 LabeledContent(L10n.tr("iCloud originals"), value: L10n.tr("Only when you allow"))
                 Link(L10n.tr("Privacy Policy"), destination: AppStoreConfiguration.privacyPolicyURL)
                     .font(.body)
-                    .foregroundStyle(MobileKeptoraDesign.accentFill)
+                    .foregroundStyle(MobileKeptoraDesign.accent)
                     .accessibilityIdentifier("ios.settings.privacy")
                 Link(L10n.tr("Support"), destination: AppStoreConfiguration.supportURL)
                     .font(.body)
-                    .foregroundStyle(MobileKeptoraDesign.accentFill)
+                    .foregroundStyle(MobileKeptoraDesign.accent)
                     .accessibilityIdentifier("ios.settings.support")
                 Link(L10n.tr("Terms of Use"), destination: AppStoreConfiguration.termsOfUseURL)
                     .font(.body)
-                    .foregroundStyle(MobileKeptoraDesign.accentFill)
+                    .foregroundStyle(MobileKeptoraDesign.accent)
                     .accessibilityIdentifier("ios.settings.terms")
             } header: {
                 Text(L10n.tr("Privacy"))

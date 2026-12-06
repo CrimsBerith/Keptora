@@ -238,6 +238,8 @@ enum MobileGalleryProjectionBuilder {
 struct LiquidGlassFilterButton: View {
     let activeFilterCount: Int
     let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button(action: action) {
@@ -250,6 +252,8 @@ struct LiquidGlassFilterButton: View {
                 Text(L10n.tr("Filters"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(MobileKeptoraDesign.ink)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
 
                 if activeFilterCount > 0 {
                     Text(verbatim: "\(activeFilterCount)")
@@ -263,13 +267,16 @@ struct LiquidGlassFilterButton: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-            .glassEffect(
-                activeFilterCount > 0
-                    ? .regular.tint(MobileKeptoraDesign.accent).interactive()
-                    : .regular.interactive(),
-                in: .capsule
-            )
+            .frame(minHeight: MobileKeptoraDesign.minimumTouchTarget)
+            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.85), in: Capsule())
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .overlay {
+                if activeFilterCount > 0 {
+                    Capsule()
+                        .strokeBorder(MobileKeptoraDesign.accent.opacity(0.70), lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                }
+            }
             .frame(minWidth: MobileKeptoraDesign.minimumTouchTarget, minHeight: MobileKeptoraDesign.minimumTouchTarget)
             .contentShape(Rectangle())
         }
@@ -503,6 +510,11 @@ struct MobileLibraryFilterSheet: View {
 // MARK: – Main Library View
 
 struct MobileLibraryView: View {
+    /// iOS 26+ toolbars already draw a glass circle around each item; a circled glyph would draw a second ring.
+    private static var toolbarOptionsSymbol: String {
+        if #available(iOS 26.0, *) { return "ellipsis" }
+        return "ellipsis.circle"
+    }
     @EnvironmentObject private var store: MobileKeptoraStore
     @EnvironmentObject private var purchase: MobilePurchaseController
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -584,7 +596,6 @@ struct MobileLibraryView: View {
         .task(id: galleryProjectionRequest) {
             await updateGalleryProjection(for: galleryProjectionRequest)
         }
-        .disabled(!isProjectionFilterCurrent)
         .background {
             MobileAuroraBackground()
         }
@@ -601,7 +612,7 @@ struct MobileLibraryView: View {
                     Button("Sources") { sources = true }
                     Button("Settings", systemImage: "gearshape") { store.present(.settings) }.accessibilityIdentifier("ios.library.settings")
                     Button("Refresh Library", systemImage: "arrow.clockwise") { Task { await store.loadCatalogue() } }
-                } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }
+                } label: { Image(systemName: Self.toolbarOptionsSymbol).frame(minWidth: 44, minHeight: 44) }
                 .accessibilityLabel("Library options").accessibilityIdentifier("ios.library.options")
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -618,7 +629,7 @@ struct MobileLibraryView: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(MobileKeptoraDesign.accent.opacity(0.12), in: Capsule())
+                    .overlay(Capsule().strokeBorder(MobileKeptoraDesign.accent.opacity(0.55), lineWidth: 1))
                     .accessibilityLabel("Keptora Pro Unlocked")
                     .accessibilityIdentifier("ios.topbar.proBadge")
                 } else {
@@ -648,7 +659,7 @@ struct MobileLibraryView: View {
         .safeAreaInset(edge: .bottom) {
             if !store.selectedLibraryIDs.isEmpty || store.canUndoLibrarySelection {
                 selectionBar
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottom)))
             }
         }
         .animation(.snappy(duration: 0.28), value: store.selectedLibraryIDs.isEmpty && !store.canUndoLibrarySelection)
@@ -680,7 +691,7 @@ struct MobileLibraryView: View {
             MobileLibraryFilterSheet(
                 criteria: $filterCriteria,
                 albums: store.albums,
-                scopeIDs: Set(store.scopedAssets.map(\.id)),
+                scopeIDs: store.scopedAssetIDs,
                 reviewGroups: store.reviewGroups,
                 qualityAssessments: store.qualityAssessments
             )
@@ -693,11 +704,11 @@ struct MobileLibraryView: View {
         .onChange(of: store.libraryCollectionIDs) { _, ids in
             if ids != nil { filterCriteria.albumID = ""; search = ""; filterCriteria.media = 0; filterCriteria.favouritesOnly = false; filterCriteria.dateRangeEnabled = false; filterCriteria.largestFirst = false }
         }
-        .sensoryFeedback(.selection, trigger: store.selectedLibraryIDs)
+        .sensoryFeedback(.selection, trigger: store.selectedLibraryIDs.count)
         .sensoryFeedback(.impact(weight: .medium), trigger: store.decisions)
         .alert("Photos Access Needed", isPresented: Binding(get: { store.isShowingPhotosPermissionHelp && !sources }, set: { if !$0 { DispatchQueue.main.async { store.isShowingPhotosPermissionHelp = false } } })) {
             if store.canOpenPhotosSettings { Button("Open Settings") { store.openPhotosSettings() }.accessibilityIdentifier("ios.photosPermission.openSettings") }
-            Button("Not Now", role: .cancel) { }.accessibilityIdentifier("ios.photosPermission.notNow")
+            Button("Not Now", role: .cancel) { /* the binding hides the alert */ }.accessibilityIdentifier("ios.photosPermission.notNow")
         } message: { Text(store.photosPermissionHelpMessage) }
         .task(id: search) {
             if search.isEmpty {
@@ -707,7 +718,9 @@ struct MobileLibraryView: View {
             do {
                 try await Task.sleep(nanoseconds: 120_000_000)
                 debouncedSearch = search
-            } catch {}
+            } catch {
+                // Cancelled by a newer keystroke; that task applies its own search.
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ios.page.archive")
@@ -724,14 +737,38 @@ struct MobileLibraryView: View {
     /// Same conditions under which `libraryContent` shows one of the photo grids.
     private var showsGalleryGrid: Bool {
         store.source != .none && store.catalogueError == nil && !(store.isLoadingCatalogue && store.assets.isEmpty)
-            && !store.selectedSourceIDs.isEmpty && isProjectionFilterCurrent && !visible.isEmpty
+            && !store.selectedSourceIDs.isEmpty
     }
 
     private var galleryStructureVersion: Int {
         var hasher = Hasher()
         hasher.combine(galleryProjectionVersion)
         hasher.combine(galleryMode.rawValue)
+        hasher.combine(visible.isEmpty)
+        hasher.combine(isProjectionFilterCurrent)
+        hasher.combine(store.scanState.isScanning || store.isAnalyzing)
         return hasher.finalize()
+    }
+
+    /// Gallery block title: large label with a quiet item count, like Photos' section headers.
+    private static func blockTitle(_ title: LocalizedStringKey, count: Int?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(.title3.weight(.bold))
+                .foregroundStyle(MobileKeptoraDesign.ink)
+            if let count, count > 0 {
+                Text(count.formatted(.number.locale(L10n.currentLocale)))
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(MobileKeptoraDesign.secondaryInk)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     private static func dateBlockID(_ section: MobileGallerySection) -> String {
@@ -743,48 +780,58 @@ struct MobileLibraryView: View {
         AnyView(content.environmentObject(store).environmentObject(purchase))
     }
 
+    private func smartOrderedEntries(projection: MobileGalleryReviewProjection) -> [MobileGalleryEntry] {
+        var seen = Set<String>()
+        var entries: [MobileGalleryEntry] = []
+        for block in projection.blocks {
+            for asset in block.assets where seen.insert(asset.id).inserted {
+                entries.append(MobileGalleryEntry(
+                    asset: asset,
+                    groups: projection.membership[asset.id] ?? [],
+                    keeperBadge: projection.keeperBadges[asset.id]
+                ))
+            }
+        }
+        return entries
+    }
+
     private var galleryGrid: some View {
         let projection = reviewProjection
         let sections = self.sections
         let visibleIDs = galleryProjection.visibleIDs
         let mode = galleryMode
         let visibleAssets = visible
+        let showGroupFooters = filterCriteria.finding == .verySimilar || filterCriteria.finding == .bursts
+        let showKeepOnTile = filterCriteria.finding == .verySimilar || filterCriteria.finding == .bursts || filterCriteria.finding == .review
         return MobileGalleryCollectionView(
             top: { hosted(catalogueHeader) },
             blocks: {
+                if visibleAssets.isEmpty {
+                    return [MobileGalleryBlock(id: "empty-state", hasHeader: true, entries: [], footerIDs: [])]
+                }
                 switch mode {
                 case .review:
                     return [MobileGalleryBlock(
                         id: "review", hasHeader: true,
                         entries: projection.orderedAssets.map { MobileGalleryEntry(asset: $0, groups: projection.membership[$0.id] ?? [], keeperBadge: projection.keeperBadges[$0.id]) },
-                        footerIDs: projection.groups.map(\.id))]
+                        footerIDs: showGroupFooters ? projection.groups.map(\.id) : [])]
                 case .blocks:
-                    return projection.blocks.map { block in
-                        MobileGalleryBlock(
-                            id: "block:" + block.id, hasHeader: true,
-                            entries: block.assets.map { MobileGalleryEntry(asset: $0, groups: projection.membership[$0.id] ?? [], keeperBadge: projection.keeperBadges[$0.id]) },
-                            footerIDs: block.groups.map(\.id))
-                    }
+                    let entries = smartOrderedEntries(projection: projection)
+                    return entries.isEmpty ? [] : [MobileGalleryBlock(id: "smart", hasHeader: false, entries: entries, footerIDs: [])]
                 case .dates:
                     return MobileGalleryBlock.dateSections(sections)
                 }
             },
             structureVersion: galleryStructureVersion,
             blockHeader: { blockID in
+                if blockID == "empty-state" {
+                    return hosted(emptyGalleryState.padding(.vertical, 24).frame(maxWidth: .infinity))
+                }
                 switch mode {
                 case .review:
-                    return hosted(Text(LocalizedStringKey(filterCriteria.finding.titleKey)).font(.headline)
-                        .foregroundStyle(MobileKeptoraDesign.ink)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                        .frame(maxWidth: .infinity, alignment: .leading))
+                    return hosted(Self.blockTitle(LocalizedStringKey(filterCriteria.finding.titleKey), count: projection.orderedAssets.count))
                 case .blocks:
-                    let block = projection.blocks.first(where: { "block:" + $0.id == blockID })
-                    return hosted(Text(LocalizedStringKey(block?.titleKey ?? "")).font(.headline)
-                        .foregroundStyle(MobileKeptoraDesign.ink)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                        .frame(maxWidth: .infinity, alignment: .leading))
+                    return AnyView(EmptyView())
                 case .dates:
                     guard let section = sections.first(where: { Self.dateBlockID($0) == blockID }) else { return AnyView(EmptyView()) }
                     return hosted(sectionHeader(section).padding(.top, 10).padding(.bottom, 4)
@@ -792,12 +839,11 @@ struct MobileLibraryView: View {
                 }
             },
             footer: { blockID, groupID in
-                let groups = mode == .blocks ? (projection.blocks.first(where: { "block:" + $0.id == blockID })?.groups ?? []) : projection.groups
+                guard showGroupFooters else { return AnyView(EmptyView()) }
+                let groups = projection.groups
                 guard let group = groups.first(where: { $0.id == groupID }) else { return AnyView(EmptyView()) }
                 let candidates = (projection.candidatesByGroup[group.id] ?? []).filter { visibleIDs.contains($0.id) }
-                return hosted(groupActions(group, candidates: candidates, itemCount: group.assets.filter { visibleIDs.contains($0.id) }.count)
-                    .padding(12)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                return hosted(groupActions(group, candidates: candidates)
                     .frame(maxWidth: .infinity, alignment: .leading))
             },
             minimumCellWidth: typeSize.isAccessibilitySize ? 150 : 106,
@@ -805,6 +851,7 @@ struct MobileLibraryView: View {
                 selectedIDs: store.selectedLibraryIDs,
                 protectedIDs: store.decisions.protectedIDs,
                 quality: store.qualityAssessments,
+                showKeepActionOnTile: showKeepOnTile,
                 isBusy: store.scanState.isScanning || store.isAnalyzing,
                 isCleaningUp: store.isCleaningUp,
                 sourceLabel: { store.sourceLabel($0) }
@@ -836,6 +883,28 @@ struct MobileLibraryView: View {
         )
     }
 
+    @ViewBuilder private var emptyGalleryState: some View {
+        if !isProjectionFilterCurrent && store.assets.isEmpty {
+            ProgressView("Updating gallery…").frame(maxWidth: .infinity, minHeight: 160)
+        } else if store.scanState.isScanning || store.isAnalyzing {
+            Text("Results appear as they become available.")
+                .foregroundStyle(MobileKeptoraDesign.secondaryInk)
+                .multilineTextAlignment(.center)
+                .padding(.vertical, 24)
+        } else {
+            ContentUnavailableView {
+                Label(search.isEmpty ? "No items in this view" : "No results for \"\(search)\"", systemImage: search.isEmpty ? "photo" : "magnifyingglass")
+            } description: {
+                Text(search.isEmpty ? "Change the filters or choose another source." : "Check the spelling or try searching another camera or date.")
+            } actions: {
+                if !search.isEmpty {
+                    Button("Clear Search") { search = "" }.buttonStyle(MobileSleekActionButtonStyle(tint: MobileKeptoraDesign.accent))
+                }
+                Button("Reset Filters") { resetFilters() }.buttonStyle(MobileSleekActionButtonStyle(tint: MobileKeptoraDesign.accent)).accessibilityIdentifier("archive.resetFilters")
+            }
+        }
+    }
+
     @ViewBuilder private var libraryContent: some View {
         if store.source == .none {
             welcome
@@ -854,84 +923,8 @@ struct MobileLibraryView: View {
                     Label("Select at least one source", systemImage: "checklist")
                 } description: { Text("Open Sources and select at least one source.") }
                 actions: { Button("Sources") { sources = true }.buttonStyle(MobileSleekActionButtonStyle(tint: MobileKeptoraDesign.accent)) }
-            } else if !isProjectionFilterCurrent {
-                ProgressView("Updating gallery…").frame(maxWidth: .infinity, minHeight: 180)
-            } else if visible.isEmpty {
-                if store.scanState.isScanning || store.isAnalyzing {
-                    Text("Results appear as they become available.").foregroundStyle(MobileKeptoraDesign.secondaryInk).padding(.vertical, 40)
-                } else {
-                    ContentUnavailableView {
-                        Label(search.isEmpty ? "No items in this view" : "No results for \"\(search)\"", systemImage: search.isEmpty ? "photo" : "magnifyingglass")
-                    } description: {
-                        Text(search.isEmpty ? "Change the filters or choose another source." : "Check the spelling or try searching another camera or date.")
-                    } actions: {
-                        if !search.isEmpty {
-                            Button("Clear Search") { search = "" }.buttonStyle(MobileSleekActionButtonStyle(tint: MobileKeptoraDesign.accent))
-                        }
-                        Button("Reset Filters") { resetFilters() }.buttonStyle(MobileSleekActionButtonStyle(tint: MobileKeptoraDesign.accent)).accessibilityIdentifier("archive.resetFilters")
-                    }
-                }
-            } else if filterCriteria.finding != .all {
-                unifiedReviewGallery
-            } else if filterCriteria.smartOrder {
-                smartBlocksGallery
-            } else {
-                dateSectionsGallery
             }
         }
-    }
-
-    private var galleryColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 150 : 106), spacing: 4, alignment: .top)]
-    }
-
-    @ViewBuilder private var unifiedReviewGallery: some View {
-        let projection = reviewProjection
-        let visibleIDs = galleryProjection.visibleIDs
-        VStack(alignment: .leading, spacing: 10) {
-            Text(LocalizedStringKey(filterCriteria.finding.titleKey)).font(.headline)
-            LazyVGrid(columns: galleryColumns, alignment: .leading, spacing: 4) {
-                ForEach(projection.orderedAssets) { asset in
-                    cell(asset, groups: projection.membership[asset.id] ?? [], keeperBadge: projection.keeperBadges[asset.id]).id(asset.id)
-                }
-            }.scrollTargetLayout()
-            ForEach(projection.groups) { group in
-                groupActions(group, candidates: (projection.candidatesByGroup[group.id] ?? []).filter { visibleIDs.contains($0.id) }, itemCount: group.assets.filter { visibleIDs.contains($0.id) }.count)
-            }
-        }
-    }
-
-    @ViewBuilder private var smartBlocksGallery: some View {
-        let projection = reviewProjection
-        let visibleIDs = galleryProjection.visibleIDs
-        ForEach(projection.blocks) { block in
-            VStack(alignment: .leading, spacing: 10) {
-                Text(LocalizedStringKey(block.titleKey)).font(.headline)
-                LazyVGrid(columns: galleryColumns, alignment: .leading, spacing: 4) {
-                    ForEach(block.assets) { asset in
-                        cell(asset, groups: projection.membership[asset.id] ?? [], keeperBadge: projection.keeperBadges[asset.id]).id(asset.id)
-                    }
-                }.scrollTargetLayout()
-                ForEach(block.groups) { group in
-                    groupActions(group, candidates: (projection.candidatesByGroup[group.id] ?? []).filter { visibleIDs.contains($0.id) }, itemCount: group.assets.filter { visibleIDs.contains($0.id) }.count)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var dateSectionsGallery: some View {
-        LazyVGrid(columns: galleryColumns, alignment: .leading, spacing: 4) {
-            ForEach(sections) { section in
-                Section {
-                    ForEach(section.assets) { asset in cell(asset).id(asset.id) }
-                } header: {
-                    sectionHeader(section)
-                        .padding(.top, 10)
-                        .padding(.bottom, 4)
-                }
-            }
-        }
-        .scrollTargetLayout()
     }
 
     private var welcome: some View {
@@ -950,7 +943,9 @@ struct MobileLibraryView: View {
     private var searchField: some View {
         MobileArchiveSearchField(text: $search)
             .frame(maxWidth: .infinity)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+            .padding(.horizontal, 4)
+            .background(MobileKeptoraDesign.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(MobileKeptoraDesign.hairline, lineWidth: 1).allowsHitTesting(false))
     }
 
     // Header: one status card, one liquid glass filter button, and active filter chips only when active.
@@ -979,52 +974,74 @@ struct MobileLibraryView: View {
 
     private var filterBar: some View {
         GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                LiquidGlassFilterButton(activeFilterCount: filterCriteria.activeFilterBadgeCount) {
-                    isFilterSheetPresented = true
-                }
-                if !visible.isEmpty {
-                    Button {
-                        swipeCleanStartingIndex = 0
-                        isSwipeCleanPresented = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "hand.draw.fill")
-                                .font(.system(.caption, design: .rounded).weight(.semibold))
-                            Text(L10n.tr("Swipe Clean"))
-                                .font(.system(.caption, design: .rounded).weight(.semibold))
-                        }
-                        .foregroundStyle(MobileKeptoraDesign.accent)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                        .glassEffect(.regular.tint(MobileKeptoraDesign.accent).interactive(), in: .capsule)
-                        .frame(minHeight: MobileKeptoraDesign.minimumTouchTarget)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("archive.swipeClean")
-                }
-                Spacer()
-                if hasActiveFilters {
-                    Button(action: resetFilters) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.counterclockwise")
-                                .font(.system(.caption, design: .rounded).weight(.semibold))
-                            Text(L10n.tr("Reset Filters"))
-                                .font(.system(.caption, design: .rounded).weight(.semibold))
-                        }
-                        .foregroundStyle(MobileKeptoraDesign.secondaryInk)
-                        .padding(.horizontal, 10)
-                        .frame(minWidth: MobileKeptoraDesign.minimumTouchTarget, minHeight: MobileKeptoraDesign.minimumTouchTarget)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.tr("Reset Filters"))
-                    .accessibilityHint(L10n.tr("Clears active filters and restores full list view"))
-                    .accessibilityIdentifier("archive.resetFilters")
+            if typeSize.isAccessibilitySize {
+                // Side by side, large titles break mid-word; give each chip the full width.
+                VStack(alignment: .leading, spacing: 8) { filterChips; resetFiltersButton }
+            } else {
+                // Chip titles never wrap ("Fil-ters"); Reset Filters moves to its own line when the row is full.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { filterChips; Spacer(minLength: 8); resetFiltersButton }
+                    VStack(alignment: .leading, spacing: 4) { HStack(spacing: 8) { filterChips }; resetFiltersButton }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var filterChips: some View {
+        LiquidGlassFilterButton(activeFilterCount: filterCriteria.activeFilterBadgeCount) {
+            isFilterSheetPresented = true
+        }
+        if !visible.isEmpty {
+            Button {
+                swipeCleanStartingIndex = 0
+                isSwipeCleanPresented = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "hand.draw.fill")
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                    Text(L10n.tr("Swipe Clean"))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
+                }
+                .foregroundStyle(MobileKeptoraDesign.accent)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .frame(minHeight: MobileKeptoraDesign.minimumTouchTarget)
+                .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.85), in: Capsule())
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .overlay {
+                    Capsule()
+                        .strokeBorder(MobileKeptoraDesign.accent.opacity(0.60), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("archive.swipeClean")
+        }
+    }
+
+    @ViewBuilder private var resetFiltersButton: some View {
+        if hasActiveFilters {
+            Button(action: resetFilters) {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(.caption, design: .rounded).weight(.semibold))
+                    Text(L10n.tr("Reset Filters"))
+                        .font(.system(.caption, design: .rounded).weight(.semibold))
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
+                }
+                .foregroundStyle(MobileKeptoraDesign.secondaryInk)
+                .padding(.horizontal, 10)
+                .frame(minWidth: MobileKeptoraDesign.minimumTouchTarget, minHeight: MobileKeptoraDesign.minimumTouchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.tr("Reset Filters"))
+            .accessibilityHint(L10n.tr("Clears active filters and restores full list view"))
+            .accessibilityIdentifier("archive.resetFilters")
         }
     }
 
@@ -1045,7 +1062,10 @@ struct MobileLibraryView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // Combining the children drops the button role; keep it so VoiceOver (and UI tests) see a button.
                     .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { sources = true }
                     .accessibilityLabel(Text("Sources"))
                     .accessibilityValue(Text(
                         store.connectedSources
@@ -1078,28 +1098,32 @@ struct MobileLibraryView: View {
             }
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .keptoraMobileGlass(cornerRadius: 16, tint: MobileKeptoraDesign.accent)
+        .keptoraMobileGlass(cornerRadius: 18, tint: MobileKeptoraDesign.accent)
     }
 
     private var scanResults: some View {
-        let scope = Set(store.scopedAssets.map(\.id))
-        let extraCopies = store.exactSuggestionCandidates(visibleIDs: scope)
-        let extraBytes = extraCopies.reduce(Int64(0)) { $0 + ($1.byteCount ?? 0) }
-        let similarCandidates = store.similarSuggestionCandidates(visibleIDs: scope)
-        let similarBytes = similarCandidates.reduce(Int64(0)) { $0 + ($1.byteCount ?? 0) }
-        let anyFinding = !extraCopies.isEmpty || !similarCandidates.isEmpty || !store.reviewGroups.isEmpty || store.qualityAssessments.values.contains { $0.needsReview }
-        let allCandidates = store.suggestedCandidates(visibleIDs: scope)
-        let allRemaining = allCandidates.filter { !store.selectedLibraryIDs.contains($0.id) }.count
+        let summary = store.suggestionSummary
+        let scope = store.scopedAssetIDs
+        let extraCopies = summary.exactCopies
+        let extraBytes = summary.exactBytes
+        let similarCandidates = summary.similar
+        let similarBytes = summary.similarBytes
+        let anyFinding = summary.hasFindings
+        let allCandidates = summary.allCandidates
+        let selected = store.selectedLibraryIDs
+        let allRemaining = allCandidates.reduce(0) { selected.contains($1.id) ? $0 : $0 + 1 }
         return VStack(alignment: .leading, spacing: 8) {
             Label("Scan complete. Choose what to keep.", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(MobileKeptoraDesign.secondaryInk)
             if !anyFinding {
                 Text("No copies or similar photos found.").font(.caption).foregroundStyle(MobileKeptoraDesign.secondaryInk)
             }
             if !extraCopies.isEmpty {
+                let copiesLabel = extraBytes > 0
+                    ? L10n.format("Extra copies: %lld · %@", extraCopies.count, ByteCountFormatter.string(fromByteCount: extraBytes, countStyle: .file))
+                    : L10n.format("Extra copies: %lld", extraCopies.count)
                 Button { filterCriteria.finding = .copies } label: {
                     HStack {
-                        Label(L10n.format("Extra copies: %lld · %@", extraCopies.count, ByteCountFormatter.string(fromByteCount: extraBytes, countStyle: .file)), systemImage: "square.on.square")
+                        Label(copiesLabel, systemImage: "square.on.square")
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 8)
                         Image(systemName: "chevron.right").font(.caption.weight(.semibold))
@@ -1111,9 +1135,12 @@ struct MobileLibraryView: View {
                 .accessibilityIdentifier("archive.results.copies")
             }
             if !similarCandidates.isEmpty {
+                let similarLabel = similarBytes > 0
+                    ? L10n.format("Similar photos: %lld · %@", similarCandidates.count, ByteCountFormatter.string(fromByteCount: similarBytes, countStyle: .file))
+                    : L10n.format("Similar photos: %lld", similarCandidates.count)
                 Button { filterCriteria.finding = .verySimilar } label: {
                     HStack {
-                        Label(L10n.format("Similar photos: %lld · %@", similarCandidates.count, ByteCountFormatter.string(fromByteCount: similarBytes, countStyle: .file)), systemImage: "photo.stack")
+                        Label(similarLabel, systemImage: "photo.stack")
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 8)
                         Image(systemName: "chevron.right").font(.caption.weight(.semibold))
@@ -1127,7 +1154,9 @@ struct MobileLibraryView: View {
             if allRemaining > 0 {
                 Button {
                     if !store.selectAllSuggestions(isUnlocked: purchase.isUnlocked, visibleIDs: scope) {
-                        store.present(.paywall)
+                        store.requireProUnlock {
+                            _ = store.selectAllSuggestions(isUnlocked: purchase.isUnlocked, visibleIDs: scope)
+                        }
                     }
                 } label: {
                     Label(L10n.format("Select All Suggestions (%lld)", allRemaining), systemImage: "checkmark.circle.fill")
@@ -1260,7 +1289,8 @@ struct MobileLibraryView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .frame(minWidth: 44, minHeight: 44)
-            .background(MobileKeptoraDesign.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(MobileKeptoraDesign.accent.opacity(0.55), lineWidth: 1).allowsHitTesting(false))
             .contentShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
@@ -1311,14 +1341,18 @@ struct MobileLibraryView: View {
     }
 
     private var exactBatchSelection: some View {
-        let scope = Set(visible.map(\.id))
-        let candidates = store.exactSuggestionCandidates(visibleIDs: scope)
+        let scope = galleryProjection.visibleIDs
+        let candidates = store.suggestionSummary.exactCopies.filter { scope.contains($0.id) }
         let remaining = candidates.filter { !store.selectedLibraryIDs.contains($0.id) }.count
         return Group {
             if !candidates.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Button {
-                        if !store.selectExactSuggestions(isUnlocked: purchase.isUnlocked, visibleIDs: scope) { store.present(.paywall) }
+                        if !store.selectExactSuggestions(isUnlocked: purchase.isUnlocked, visibleIDs: scope) {
+                            store.requireProUnlock {
+                                _ = store.selectExactSuggestions(isUnlocked: purchase.isUnlocked, visibleIDs: scope)
+                            }
+                        }
                     } label: {
                         if remaining == 0 { Text("Extra Copies Selected") }
                         else { Text(L10n.format("Select Extra Copies (%lld)", remaining)) }
@@ -1331,14 +1365,18 @@ struct MobileLibraryView: View {
     }
 
     private var similarBatchSelection: some View {
-        let scope = Set(visible.map(\.id))
-        let candidates = store.similarSuggestionCandidates(visibleIDs: scope)
+        let scope = galleryProjection.visibleIDs
+        let candidates = store.suggestionSummary.similar.filter { scope.contains($0.id) }
         let remaining = candidates.filter { !store.selectedLibraryIDs.contains($0.id) }.count
         return Group {
             if !candidates.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Button {
-                        if !store.selectSimilarSuggestions(isUnlocked: purchase.isUnlocked, visibleIDs: scope) { store.present(.paywall) }
+                        if !store.selectSimilarSuggestions(isUnlocked: purchase.isUnlocked, visibleIDs: scope) {
+                            store.requireProUnlock {
+                                _ = store.selectSimilarSuggestions(isUnlocked: purchase.isUnlocked, visibleIDs: scope)
+                            }
+                        }
                     } label: {
                         if remaining == 0 { Text("Similar Photos Selected") }
                         else { Text(L10n.format("Select Similar Photos (%lld)", remaining)) }
@@ -1364,7 +1402,7 @@ struct MobileLibraryView: View {
             .buttonStyle(MobileSleekActionButtonStyle(tint: MobileKeptoraDesign.accent))
     }
 
-    private func cell(_ asset: UniversalMediaAsset, groups: [LibraryReviewGroup] = [], keeperBadge: String? = nil) -> some View {
+    private func cell(_ asset: UniversalMediaAsset, groups: [LibraryReviewGroup] = [], keeperBadge: String? = nil, showsKeepButton: Bool = false) -> some View {
         let selected = store.selectedLibraryIDs.contains(asset.id)
         let kept = !selected && keeperBadge != nil
         let keeperLabel = keeperBadge ?? "Suggested Keep"
@@ -1389,29 +1427,22 @@ struct MobileLibraryView: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("archive.asset.\(asset.id)")
 
-            if !groups.isEmpty && !kept {
+            if !groups.isEmpty && !kept && showsKeepButton {
                 Button {
                     store.keep(asset, in: groups)
                 } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 8, weight: .bold))
-                        Text(LocalizedStringKey("Keep This"))
-                            .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
-                    .foregroundStyle(MobileKeptoraDesign.mint)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(MobileKeptoraDesign.mint.opacity(0.35), lineWidth: 0.8))
-                    .frame(minHeight: MobileKeptoraDesign.minimumTouchTarget)
-                    .contentShape(Rectangle())
+                    Image(systemName: "star.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .background(Color.black.opacity(0.68), in: Circle())
+                        .overlay(Circle().stroke(MobileKeptoraDesign.mint.opacity(0.60), lineWidth: 0.8))
+                        .frame(minWidth: MobileKeptoraDesign.minimumTouchTarget, minHeight: MobileKeptoraDesign.minimumTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(4)
                 .disabled(store.scanState.isScanning || store.isAnalyzing)
+                .accessibilityLabel(LocalizedStringKey("Keep This"))
                 .accessibilityIdentifier("archive.keep.\(asset.id)")
             }
         }
@@ -1565,29 +1596,39 @@ struct MobileLibraryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func groupActions(_ group: LibraryReviewGroup, candidates: [UniversalMediaAsset], itemCount: Int) -> some View {
+    private func groupActions(_ group: LibraryReviewGroup, candidates: [UniversalMediaAsset]) -> some View {
         let remaining = candidates.filter { !store.selectedLibraryIDs.contains($0.id) }.count
         return VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.format("%@ · %lld items", L10n.tr(String.LocalizationValue(group.titleKey)), itemCount)).font(.caption.weight(.semibold))
-            Text(LocalizedStringKey(store.decisions.keeperReason(in: group, quality: store.qualityAssessments))).font(.caption).foregroundStyle(MobileKeptoraDesign.secondaryInk)
+            if store.decisions.hasUserKeeper(in: group) {
+                Text(LocalizedStringKey("Chosen by You"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(MobileKeptoraDesign.mint)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: MobileKeptoraDesign.actionSpacing) { groupButtons(group, candidates: candidates, remaining: remaining) }
                 VStack(alignment: .leading, spacing: MobileKeptoraDesign.stackedActionSpacing) { groupButtons(group, candidates: candidates, remaining: remaining) }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(MobileKeptoraDesign.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(MobileKeptoraDesign.accent.opacity(0.14), lineWidth: 1).allowsHitTesting(false))
+        .accessibilityElement(children: .contain)
         .disabled(store.isCleaningUp || store.scanState.isScanning || store.isAnalyzing)
     }
 
     @ViewBuilder private func groupButtons(_ group: LibraryReviewGroup, candidates: [UniversalMediaAsset], remaining: Int) -> some View {
         Button {
-            if !store.selectOthers(in: group, isUnlocked: purchase.isUnlocked, visibleIDs: Set(candidates.map(\.id))) { store.present(.paywall) }
+            if !store.selectOthers(in: group, isUnlocked: purchase.isUnlocked, visibleIDs: Set(candidates.map(\.id))) {
+                store.requireProUnlock {
+                    _ = store.selectOthers(in: group, isUnlocked: purchase.isUnlocked, visibleIDs: Set(candidates.map(\.id)))
+                }
+            }
         } label: {
             if candidates.isEmpty { Text("No Other Items to Select") }
             else if remaining == 0 { Text("Others Selected") }
             else { Text(L10n.format("Select Others (%lld)", remaining)) }
-        }.buttonStyle(MobileSleekActionButtonStyle(tint: MobileKeptoraDesign.accent)).disabled(remaining == 0).accessibilityIdentifier("archive.others.\(group.id)")
+        }.buttonStyle(MobileSleekActionButtonStyle(fillsWidth: true, tint: MobileKeptoraDesign.accent)).disabled(remaining == 0).accessibilityIdentifier("archive.others.\(group.id)")
     }
 
     private var selectionBar: some View {
@@ -1603,14 +1644,18 @@ struct MobileLibraryView: View {
                     if !typeSize.isAccessibilitySize {
                         Text(L10n.format("Photos: %lld · Videos: %lld", summary.photos, summary.videos)).font(.caption).foregroundStyle(MobileKeptoraDesign.secondaryInk)
                     }
-                    let hidden = store.selectedLibraryIDs.subtracting(visible.map(\.id)).count
+                    // One pass over the list instead of building a set of every visible ID per redraw.
+                    let selectedIDs = store.selectedLibraryIDs
+                    let hidden = selectedIDs.count - visible.reduce(0) { selectedIDs.contains($1.id) ? $0 + 1 : $0 }
                     if hidden > 0 { Text(L10n.format("%lld selected outside this view", hidden)).font(.caption).foregroundStyle(MobileKeptoraDesign.secondaryInk) }
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                 VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
-                    Text(ByteCountFormatter.string(fromByteCount: summary.knownBytes, countStyle: .file)).font(.subheadline.weight(.semibold))
-                        .contentTransition(.numericText())
-                        .animation(.snappy, value: summary.knownBytes)
+                    if summary.knownBytes > 0 || (!store.selectedLibraryIDs.isEmpty && summary.unknownSizeCount == 0) {
+                        Text(ByteCountFormatter.string(fromByteCount: summary.knownBytes, countStyle: .file)).font(.subheadline.weight(.semibold))
+                            .contentTransition(.numericText())
+                            .animation(.snappy, value: summary.knownBytes)
+                    }
                     if !typeSize.isAccessibilitySize {
                         Text("Space is not freed right away").font(.caption2).foregroundStyle(MobileKeptoraDesign.secondaryInk)
                         if summary.unknownSizeCount > 0 { Text("Some item sizes are unavailable.").font(.caption2).foregroundStyle(MobileKeptoraDesign.secondaryInk) }
@@ -1627,6 +1672,9 @@ struct MobileLibraryView: View {
                 .accessibilityIdentifier("archive.reviewSelection")
         }
         .padding(14)
+        // Glass alone let photos, badges and selection rings show through the totals and buttons
+        // (worst with real photos and large text); a frosted backing keeps the bar readable.
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .glassEffect(.regular, in: .rect(cornerRadius: 20))
         .padding(.horizontal, 10)
         .padding(.bottom, 6)
@@ -1645,6 +1693,8 @@ struct MobileLibraryView: View {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.system(.caption, design: .rounded).weight(.bold))
                     Text(typeSize.isAccessibilitySize ? LocalizedStringKey("Undo") : LocalizedStringKey("Undo Selection"))
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .minimumScaleFactor(0.8)
                 }
                 .font(.system(.subheadline, design: .rounded).weight(.semibold))
             }
@@ -1659,6 +1709,8 @@ struct MobileLibraryView: View {
                 Image(systemName: "xmark.circle")
                     .font(.system(.caption, design: .rounded).weight(.bold))
                 Text(typeSize.isAccessibilitySize ? LocalizedStringKey("Clear") : LocalizedStringKey("Clear All Selections"))
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(0.8)
             }
             .font(.system(.subheadline, design: .rounded).weight(.semibold))
         }
@@ -1682,6 +1734,22 @@ struct MobileSelectionReviewSheet: View {
     @State private var leaveLinkedFiles = false
     @State private var isExecutingCleanup = false
     private var reviewedItems: [UniversalMediaAsset] { review.items }
+    /// Split out of the list body: inline, this row made the type checker time out on Xcode 26.
+    @ViewBuilder
+    private func sourceRemovalRow(_ source: LibrarySource) -> some View {
+        let count = reviewedItems.reduce(0) { $1.sourceID == source.id ? $0 + 1 : $0 }
+        if count > 0 {
+            let countText: String = count.formatted(.number.locale(L10n.currentLocale))
+            let destination: LocalizedStringKey = source.kind == .photos ? "Recently Deleted in Photos" : "Recovery Folder"
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: source.localizedScanTitle + " · " + countText)
+                    .font(.body)
+                Text(destination)
+                    .font(.subheadline)
+                    .foregroundStyle(MobileKeptoraDesign.secondaryInk)
+            }
+        }
+    }
     private var summary: MediaSelectionSummary { MediaSelectionSummary(reviewedItems) }
     private var hasUnavailableSelection: Bool {
         !store.unresolvedSelectionIDs.intersection(store.selectedLibraryIDs).isEmpty
@@ -1692,6 +1760,7 @@ struct MobileSelectionReviewSheet: View {
             && !reviewedItems.isEmpty
             && !hasUnavailableSelection
             && !store.isCleaningUp
+            && !store.isLoadingCatalogue
             && !store.scanState.isScanning
             && !store.isAnalyzing
     }
@@ -1739,39 +1808,24 @@ struct MobileSelectionReviewSheet: View {
                     }
                 } header: {
                     Text("Selected Items")
-                        .font(.headline)
-                        .foregroundStyle(MobileKeptoraDesign.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(MobileKeptoraDesign.secondaryInk)
+                        .textCase(nil)
                 }
                 .mobileGlassRow()
 
                 Section {
                     ForEach(store.connectedSources) { source in
-                        let items = reviewedItems.filter { $0.sourceID == source.id }
-                        if !items.isEmpty {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(source.localizedScanTitle + " · " + items.count.formatted(.number.locale(L10n.currentLocale)))
-                                    .font(.body)
-                                Text(source.kind == .photos ? LocalizedStringKey("Recently Deleted in Photos") : LocalizedStringKey("Recovery Folder"))
-                                    .font(.subheadline)
-                                    .foregroundStyle(MobileKeptoraDesign.secondaryInk)
-                            }
-                        }
+                        sourceRemovalRow(source)
                     }
                     DisclosureGroup("Recovery Details") {
                         Text("Photos items move to Recently Deleted and iCloud changes sync across devices. Files move to a recovery folder on the same storage; this does not free disk space. Completed steps appear in History if cleanup stops partway.").font(.footnote).foregroundStyle(MobileKeptoraDesign.secondaryInk)
                     }
                 } header: {
                     Text("Removal by Source")
-                        .font(.headline)
-                        .foregroundStyle(MobileKeptoraDesign.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(MobileKeptoraDesign.secondaryInk)
+                        .textCase(nil)
                 }
                 .mobileGlassRow()
             }
@@ -1801,9 +1855,6 @@ struct MobileSelectionReviewSheet: View {
                     Text(L10n.format("Selected items: %lld", reviewedItems.count))
                         .font(.headline)
                         .foregroundStyle(MobileKeptoraDesign.ink)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
-                        .background(Color(uiColor: .systemBackground), in: Capsule())
                         .contentTransition(.numericText())
                         .animation(.snappy, value: reviewedItems.count)
                     if review.canUndoRemoval {
@@ -1828,6 +1879,7 @@ struct MobileSelectionReviewSheet: View {
                     .accessibilityIdentifier("archive.review.remove")
                     .disabled(!canRemoveSelection)
                     if store.scanState.isScanning || store.isAnalyzing { Text("Wait for analysis to finish or cancel it before cleanup.").font(.footnote) }
+                    else if store.isLoadingCatalogue { Text("Loading your library…").font(.footnote) }
                     else if hasUnavailableSelection { Text("Remove unavailable items from your selection to continue.").font(.footnote) }
                     else if !reviewedItems.isEmpty && !leaveLinkedFiles && !LibraryFileFamilies.omittedCompanions(for: reviewedItems).isEmpty {
                         Text("Review the linked files above to continue.").font(.footnote)
@@ -1835,11 +1887,15 @@ struct MobileSelectionReviewSheet: View {
                 }
                 .padding(16)
                 .background {
-                    if reduceTransparency {
-                        Color(uiColor: .systemBackground)
-                    } else {
-                        Rectangle().fill(.ultraThinMaterial)
+                    // Cover the home-indicator area too, so list rows never show below the button.
+                    Group {
+                        if reduceTransparency {
+                            Color(uiColor: .systemBackground)
+                        } else {
+                            Rectangle().fill(.regularMaterial)
+                        }
                     }
+                    .ignoresSafeArea(edges: .bottom)
                 }
                 .overlay(alignment: .top) {
                     LinearGradient(
@@ -1863,7 +1919,12 @@ struct MobileSelectionReviewSheet: View {
                     isExecutingCleanup = true
                     Task {
                         defer { isExecutingCleanup = false }
-                        completed = await store.cleanupLibrarySelection(expectedIDs: capturedIDs, reviewedAssets: reviewedItems, allowPartialFamilies: leaveLinkedFiles)
+                        let didComplete = await store.cleanupLibrarySelection(expectedIDs: capturedIDs, reviewedAssets: reviewedItems, allowPartialFamilies: leaveLinkedFiles)
+                        if didComplete {
+                            completed = true
+                        } else {
+                            review = FrozenSelectionReview(store.librarySelection)
+                        }
                     }
                 } label: { Text(L10n.plural("Remove %lld Items", capturedIDs.count)) }
                 .disabled(isExecutingCleanup)
@@ -1961,12 +2022,15 @@ struct MobileCleanupHubView: View {
                     Text("Scan paused.").font(.footnote).foregroundStyle(MobileKeptoraDesign.secondaryInk)
                     Button("Resume Scan") { store.startScan(allowNetwork: store.lastScanAllowedNetwork) }.buttonStyle(MobilePrimaryButtonStyle(fillsWidth: true))
                 } else if store.scanState == .completed {
-                    let candidates = store.suggestedCandidates()
-                    let remaining = candidates.filter { !store.selectedLibraryIDs.contains($0.id) }.count
+                    let candidates = store.suggestionSummary.allCandidates
+                    let selected = store.selectedLibraryIDs
+                    let remaining = candidates.reduce(0) { selected.contains($1.id) ? $0 : $0 + 1 }
                     if remaining > 0 {
                         Button {
                             if !store.selectAllSuggestions(isUnlocked: purchase.isUnlocked) {
-                                store.present(.paywall)
+                                store.requireProUnlock {
+                                    _ = store.selectAllSuggestions(isUnlocked: purchase.isUnlocked)
+                                }
                             }
                         } label: {
                             Label(L10n.format("Select All Suggestions (%lld)", remaining), systemImage: "checkmark.circle.fill")
@@ -1987,14 +2051,15 @@ struct MobileCleanupHubView: View {
                     Button("Start Scan") { store.startScan() }
                         .buttonStyle(MobilePrimaryButtonStyle(fillsWidth: true)).disabled(!store.canScanSelectedSources)
                 }
-                collection("Screenshots", icon: "viewfinder", items: store.scopedAssets.filter { $0.context?.isScreenshot == true })
-                collection("Screen Recordings", icon: "record.circle", items: store.scopedAssets.filter { $0.mediaKind == .video && ($0.displayName.localizedCaseInsensitiveContains("screen recording") || $0.displayName.localizedCaseInsensitiveContains("screen_recording") || $0.displayName.localizedCaseInsensitiveContains("RPReplay") || $0.context?.isScreenshot == true) })
-                collection("Videos by Size", icon: "video", items: store.scopedAssets.filter { $0.mediaKind == .video }.sorted { ($0.byteCount ?? 0) > ($1.byteCount ?? 0) })
-                if store.scopedAssets.contains(where: { $0.mediaKind == .video && $0.byteCount == nil }) { Text("Items with unknown size appear after measured items.").font(.footnote).foregroundStyle(MobileKeptoraDesign.secondaryInk) }
-                collection("Rapid Bursts", icon: "square.stack.3d.down.right.fill", items: UnifiedLibraryAdapter.uniqueReferences(store.burstGroups.flatMap { $0.assets }), needsScan: true)
-                collection("Live Photos", icon: "livephoto", items: store.scopedAssets.filter { $0.context?.isLivePhoto == true })
-                collection("Duplicates & Similar Photos", icon: "square.on.square", items: UnifiedLibraryAdapter.uniqueReferences(store.reviewGroups.flatMap { $0.assets }), needsScan: true)
-                collection("Worth Reviewing", icon: "camera.metering.center.weighted", items: store.scopedAssets.filter { store.qualityAssessments[$0.id]?.needsReview == true }, needsScan: true)
+                let collections = store.suggestionCollections
+                collection("Screenshots", icon: "viewfinder", items: collections.screenshots)
+                collection("Screen Recordings", icon: "record.circle", items: collections.screenRecordings)
+                collection("Videos by Size", icon: "video", items: collections.videosBySize)
+                if collections.hasUnsizedVideos { Text("Items with unknown size appear after measured items.").font(.footnote).foregroundStyle(MobileKeptoraDesign.secondaryInk) }
+                collection("Rapid Bursts", icon: "square.stack.3d.down.right.fill", items: collections.bursts, needsScan: true)
+                collection("Live Photos", icon: "livephoto", items: collections.livePhotos)
+                collection("Duplicates & Similar Photos", icon: "square.on.square", items: collections.duplicatesAndSimilar, needsScan: true)
+                collection("Worth Reviewing", icon: "camera.metering.center.weighted", items: collections.worthReviewing, needsScan: true)
                 if store.skippedSimilarityPreviews > 0 {
                     Text(L10n.plural("%lld previews could not be analyzed. Results cover only accessible items.", store.skippedSimilarityPreviews)).font(.footnote).foregroundStyle(MobileKeptoraDesign.secondaryInk)
                 }
@@ -2023,13 +2088,13 @@ struct MobileCleanupHubView: View {
                 // At accessibility sizes the icon would squeeze long titles into mid-word breaks.
                 if !typeSize.isAccessibilitySize {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(items.isEmpty ? Color.secondary.opacity(0.12) : MobileKeptoraDesign.accent.opacity(0.14))
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(items.isEmpty ? AnyShapeStyle(Color.secondary.opacity(0.12)) : AnyShapeStyle(MobileKeptoraDesign.iconGradient))
                         Image(systemName: icon)
                             .font(.system(.title3, design: .rounded).weight(.semibold))
-                            .foregroundStyle(items.isEmpty ? Color.secondary : MobileKeptoraDesign.accent)
+                            .foregroundStyle(items.isEmpty ? Color.secondary : Color.white)
                     }
-                    .frame(width: 38, height: 38)
+                    .frame(width: 42, height: 42)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(LocalizedStringKey(title)).font(.headline)

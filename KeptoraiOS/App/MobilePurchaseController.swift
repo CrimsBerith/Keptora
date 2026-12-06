@@ -12,6 +12,8 @@ final class MobilePurchaseController: ObservableObject {
     @Published private(set) var statusMessage: String?
 
     private var updatesTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var refreshRequiresErrorReport = false
 
     private let defaults: UserDefaults
 
@@ -28,6 +30,7 @@ final class MobilePurchaseController: ObservableObject {
                             self.isUnlocked = false
                         } else {
                             self.isUnlocked = true
+                            self.statusMessage = nil
                         }
                     }
                     await transaction.finish()
@@ -41,23 +44,43 @@ final class MobilePurchaseController: ObservableObject {
 
     deinit { updatesTask?.cancel() }
 
-    func refresh() async {
+    func refresh(silentOnFailure: Bool = false) async {
+        if !silentOnFailure {
+            refreshRequiresErrorReport = true
+        }
+        if let existing = refreshTask {
+            await existing.value
+            return
+        }
         guard !isWorking else { return }
-        isWorking = true
-        defer { isWorking = false }
-        statusMessage = nil
-        // Resolve cached entitlements first so an offline product query cannot lock out a paying user.
-        await refreshEntitlement()
-        do {
-            product = try await Product.products(for: [Self.productID]).first
-            if product == nil && !isUnlocked {
-                statusMessage = L10n.tr("Keptora Pro is unavailable right now. Check your internet connection and try again.")
+        let task = Task { @MainActor in
+            isWorking = true
+            defer {
+                isWorking = false
+                refreshTask = nil
+                refreshRequiresErrorReport = false
             }
-        } catch {
-            if !isUnlocked {
-                statusMessage = error.localizedDescription
+            statusMessage = nil
+            // Resolve cached entitlements first so an offline product query cannot lock out a paying user.
+            await refreshEntitlement()
+            do {
+                product = try await Product.products(for: [Self.productID]).first
+                if product == nil && !isUnlocked && refreshRequiresErrorReport {
+                    statusMessage = L10n.tr("Keptora Pro is unavailable right now. Check your internet connection and try again.")
+                }
+            } catch {
+                if !isUnlocked && refreshRequiresErrorReport {
+                    statusMessage = error.localizedDescription
+                }
             }
         }
+        refreshTask = task
+        await task.value
+    }
+
+    func clearCancelledStatusIfLocked() {
+        guard !isUnlocked, statusMessage == L10n.tr("Purchase cancelled.") else { return }
+        statusMessage = nil
     }
 
     func purchase() async {
@@ -120,6 +143,13 @@ final class MobilePurchaseController: ObservableObject {
         case .success:
             statusMessage = nil
             await refreshEntitlement()
+            if !isUnlocked {
+                try? await AppStore.sync()
+                await refreshEntitlement()
+            }
+            if isUnlocked {
+                statusMessage = L10n.tr("Keptora Pro is unlocked on this Apple Account.")
+            }
         case .failure(let error):
             statusMessage = error.localizedDescription
         }

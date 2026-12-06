@@ -91,14 +91,40 @@ public actor VisualSimilarityAnalyzer {
             var bestDistance = Float.greatestFiniteMagnitude
             var bestRank = Float.greatestFiniteMagnitude
             var bestVisionOnly = false
-            var candidateIndices = Set(hash == 0 ? [] : bandKeys(for: hash, neighbors: true).flatMap { bandIndex[$0] ?? [] })
             let minute = asset.context?.captureTimeIsReliable == true ? asset.context?.captureDate.map { Int($0.timeIntervalSince1970 / 60) } : nil
-            if let minute { for bucket in (minute - 1)...(minute + 1) { candidateIndices.formUnion(timeIndex[bucket] ?? []) } }
-            if let burst = asset.context?.burstID { candidateIndices.formUnion(burstIndex[burst] ?? []) }
             let locationKeys = nearbyLocationKeys(asset.context?.location)
-            for key in locationKeys { candidateIndices.formUnion(locationIndex[key] ?? []) }
-            if candidateIndices.count > 500 {
-                candidateIndices = Set(candidateIndices.prefix(500))
+            var candidateIndices = Set<Int>()
+            func appendDeterministically(_ items: [Int]) {
+                for item in items.sorted() {
+                    if candidateIndices.count >= 500 { break }
+                    candidateIndices.insert(item)
+                }
+            }
+            if let burst = asset.context?.burstID {
+                appendDeterministically(Array(burstIndex[burst] ?? []))
+            }
+            if let minute, candidateIndices.count < 500 {
+                for bucket in (minute - 1)...(minute + 1) {
+                    appendDeterministically(Array(timeIndex[bucket] ?? []))
+                }
+            }
+            if hash != 0, candidateIndices.count < 500 {
+                var bandHits: [Int: Int] = [:]
+                for key in bandKeys(for: hash, neighbors: true) {
+                    for clusterIdx in bandIndex[key] ?? [] {
+                        bandHits[clusterIdx, default: 0] += 1
+                    }
+                }
+                let rankedBands = bandHits.sorted {
+                    if $0.value != $1.value { return $0.value > $1.value }
+                    return $0.key < $1.key
+                }.map(\.key)
+                appendDeterministically(rankedBands)
+            }
+            if candidateIndices.count < 500 {
+                for key in locationKeys {
+                    appendDeterministically(Array(locationIndex[key] ?? []))
+                }
             }
             
             for clusterIndex in candidateIndices {
@@ -123,9 +149,15 @@ public actor VisualSimilarityAnalyzer {
                 // Every member must still be visually close. This prevents a chain
                 // of intermediate shots from merging two distinct scenes.
                 guard visionOnly || qualityAssessments[asset.id]?.state == .evaluated else { continue }
-                let aspect = Double(asset.pixelWidth) / Double(max(1, asset.pixelHeight))
-                let repAspect = Double(rep.members[0].pixelWidth) / Double(max(1, rep.members[0].pixelHeight))
-                guard abs(aspect - repAspect) < max(0.12, repAspect * 0.15) else { continue }
+                let assetW = asset.pixelWidth
+                let assetH = asset.pixelHeight
+                let repW = rep.members[0].pixelWidth
+                let repH = rep.members[0].pixelHeight
+                if assetW > 0, assetH > 0, repW > 0, repH > 0 {
+                    let aspect = Double(assetW) / Double(assetH)
+                    let repAspect = Double(repW) / Double(repH)
+                    guard abs(aspect - repAspect) < max(0.12, repAspect * 0.15) else { continue }
+                }
                 var pairwiseMaximum = distance / comparisonThreshold
                 // Zero Vision distance means the same feature vector. Existing
                 // pairwise bounds still apply without rechecking every identical copy.
@@ -169,7 +201,7 @@ public actor VisualSimilarityAnalyzer {
                 if let burst = asset.context?.burstID { burstIndex[burst, default: []].insert(newIndex) }
                 if let key = locationKeys.first { locationIndex[key, default: []].insert(newIndex) }
             }
-            if (index % 50 == 0 && now.timeIntervalSince(lastGroupsEmitTime) >= 1.2) || index == candidates.count - 1 {
+            if index % 50 == 0 && index < candidates.count - 1 && now.timeIntervalSince(lastGroupsEmitTime) >= 1.2 {
                 lastGroupsEmitTime = now
                 groupsUpdate(Self.groups(clusters, qualityByAssetID: qualityByAssetID))
             }
@@ -235,7 +267,8 @@ public actor VisualSimilarityAnalyzer {
         if !similarityEnabled, let cached = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: algorithm), let quality = cached.quality {
             metrics.cacheHits += 1; return (nil, 0, quality)
         }
-        if let cached = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.visual),
+        if similarityEnabled,
+           let cached = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.visual),
            let hash = cached.coarseHash, let quality = cached.quality,
            let data = cached.featurePrintData,
            let feature = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data) {
@@ -244,7 +277,11 @@ public actor VisualSimilarityAnalyzer {
         }
         metrics.decodedPreviews += 1
         let image: CGImage
-        if let prefetched, let ready = try await prefetched.value {
+        if let prefetched, let ready = try await withTaskCancellationHandler(operation: {
+            try await prefetched.value
+        }, onCancel: {
+            prefetched.cancel()
+        }) {
             image = ready
         } else {
             image = try await provider.similarityImage(for: asset, maximumPixelSize: 384, allowNetwork: allowNetwork)
@@ -263,14 +300,25 @@ public actor VisualSimilarityAnalyzer {
     }
 
     private func featurePrint(for image: CGImage) -> VNFeaturePrintObservation? {
-        let request = VNGenerateImageFeaturePrintRequest()
-        request.revision = VNGenerateImageFeaturePrintRequestRevision1
-        request.imageCropAndScaleOption = .scaleFit
-        do {
-            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-            return request.results?.first as? VNFeaturePrintObservation
-        } catch {
-            return nil
+        Self.computeFeaturePrint(for: image)
+    }
+
+    /// Computes normalized Vision feature prints (Revision 2 on macOS 14+ / iOS 17+) matching the [0, 1] similarity thresholds.
+    static func computeFeaturePrint(for image: CGImage) -> VNFeaturePrintObservation? {
+        autoreleasepool {
+            let request = VNGenerateImageFeaturePrintRequest()
+            if #available(macOS 14.0, iOS 17.0, *) {
+                request.revision = VNGenerateImageFeaturePrintRequestRevision2
+            } else {
+                request.revision = VNGenerateImageFeaturePrintRequestRevision1
+            }
+            request.imageCropAndScaleOption = .scaleFit
+            do {
+                try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+                return request.results?.first as? VNFeaturePrintObservation
+            } catch {
+                return nil
+            }
         }
     }
 

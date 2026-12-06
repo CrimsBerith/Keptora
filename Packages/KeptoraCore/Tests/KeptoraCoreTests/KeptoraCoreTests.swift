@@ -702,6 +702,46 @@ extension KeptoraCoreTests {
         XCTAssertEqual(AnalysisIssue(asset: item, stage: .photos, error: UniversalScanError.sourcePermissionDenied).reason, .accessDenied)
         XCTAssertEqual(AnalysisIssue(asset: item, stage: .videos, error: CancellationError()).reason, .cancelled)
     }
+
+    func testUniversalKeeperPolicyDurationComparatorIsTransitiveWithMixedAndNonFiniteValues() {
+        let nilDur = asset(id: "nil").with(mediaKind: .video, pixelWidth: 1920, pixelHeight: 1080, duration: .some(nil))
+        let nanDur = asset(id: "nan").with(mediaKind: .video, pixelWidth: 1920, pixelHeight: 1080, duration: .some(.nan))
+        let infDur = asset(id: "inf").with(mediaKind: .video, pixelWidth: 1920, pixelHeight: 1080, duration: .some(.infinity))
+        let shortDur = asset(id: "short").with(mediaKind: .video, pixelWidth: 1920, pixelHeight: 1080, duration: .some(4))
+        let longDur = asset(id: "long").with(mediaKind: .video, pixelWidth: 1920, pixelHeight: 1080, duration: .some(12))
+        let items = [nilDur, nanDur, infDur, shortDur, longDur]
+        for a in items {
+            XCTAssertFalse(UniversalKeeperPolicy.prefersAsKeeper(a, a))
+            for b in items where UniversalKeeperPolicy.prefersAsKeeper(a, b) {
+                XCTAssertFalse(UniversalKeeperPolicy.prefersAsKeeper(b, a))
+                for c in items where UniversalKeeperPolicy.prefersAsKeeper(b, c) {
+                    XCTAssertTrue(UniversalKeeperPolicy.prefersAsKeeper(a, c))
+                }
+            }
+        }
+        XCTAssertTrue(UniversalKeeperPolicy.prefersAsKeeper(longDur, shortDur))
+        XCTAssertTrue(UniversalKeeperPolicy.prefersAsKeeper(shortDur, nilDur))
+        XCTAssertTrue(UniversalKeeperPolicy.prefersAsKeeper(shortDur, nanDur))
+    }
+
+    func testMediaRevisionKeyAndFingerprintAlgorithmSurviveNonIntrinsicAlbumChanges() {
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        let contextA = MediaContext(albums: [MediaAlbum(id: "1", title: "Summer")])
+        let contextB = MediaContext(albums: [MediaAlbum(id: "2", title: "Favorites"), MediaAlbum(id: "3", title: "Trip")])
+        let itemA = asset(id: "p").with(modificationDate: .some(modified), context: .some(contextA))
+        let itemB = asset(id: "p").with(modificationDate: .some(modified), context: .some(contextB))
+        XCTAssertEqual(
+            MediaRevisionPolicy.key(for: itemA, algorithm: MediaAnalysisVersion.exact, stripNonIntrinsic: true),
+            MediaRevisionPolicy.key(for: itemB, algorithm: MediaAnalysisVersion.exact, stripNonIntrinsic: true)
+        )
+        let entry = MediaFingerprintDiskCache.CacheEntry(
+            assetID: "p",
+            digest: "abc",
+            byteCount: 42,
+            fingerprintAlgorithm: "photos-family-sha256-v2"
+        )
+        XCTAssertEqual(entry.with(featurePrintData: Data([1, 2])).fingerprintAlgorithm, "photos-family-sha256-v2")
+    }
 }
 private actor AnalysisUpdatesRecorder {
     private(set) var events: [LibraryAnalysisUpdate] = []

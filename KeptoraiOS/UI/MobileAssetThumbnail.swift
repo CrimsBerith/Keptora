@@ -94,16 +94,18 @@ struct MobileAssetThumbnail: View {
             catch UniversalScanError.networkRequired { needsDownload = true; return }
             catch { return }
             if asset.mediaKind == .video {
-                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-                generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(width: max(pixelSize, 64), height: max(pixelSize, 64))
-                loadedImage = await withTaskCancellationHandler {
-                    if let frame = try? await generator.image(at: CMTime(seconds: 0.2, preferredTimescale: 600)).image {
-                        return UIImage(cgImage: frame)
+                loadedImage = try? await MediaWorkGate.thumbnails.withPermit {
+                    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                    generator.appliesPreferredTrackTransform = true
+                    generator.maximumSize = CGSize(width: max(pixelSize, 64), height: max(pixelSize, 64))
+                    return await withTaskCancellationHandler {
+                        if let frame = try? await generator.image(at: CMTime(seconds: 0.2, preferredTimescale: 600)).image {
+                            return UIImage(cgImage: frame)
+                        }
+                        return nil
+                    } onCancel: {
+                        generator.cancelAllCGImageGeneration()
                     }
-                    return nil
-                } onCancel: {
-                    generator.cancelAllCGImageGeneration()
                 }
             } else {
                 let work = Task.detached(priority: .utility) { () -> UIImage? in
@@ -143,8 +145,8 @@ struct MobileAssetThumbnail: View {
             let size = CGSize(width: pixelSize, height: pixelSize)
             // Cancelling the SwiftUI task (cell scrolled away) must also cancel the PhotoKit request,
             // otherwise fast scrolling queues up hundreds of decodes.
-            loadedImage = await withTaskCancellationHandler {
-                await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
+            let result: (image: UIImage?, cloudBlocked: Bool) = await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<(UIImage?, Bool), Never>) in
                     request.setContinuation(continuation)
                     let options = PHImageRequestOptions()
                     options.deliveryMode = .highQualityFormat
@@ -163,13 +165,18 @@ struct MobileAssetThumbnail: View {
                         // If network access is disabled or asset is in iCloud, degraded image is the only locally available representation
                         let isFinalOrOnlyAvailable = !options.isNetworkAccessAllowed && isInCloud
                         if degraded && img != nil && !failed && !isFinalOrOnlyAvailable { return }
-                        request.resumeOnce { continuation.resume(returning: img) }
+                        let cloudBlocked = (img == nil) && isInCloud && !options.isNetworkAccessAllowed
+                        request.resumeOnce { continuation.resume(returning: (img, cloudBlocked)) }
                     }
                     request.setID(id)
                 }
             } onCancel: {
                 request.cancel()
             }
+            if result.cloudBlocked && !Task.isCancelled {
+                needsDownload = true
+            }
+            loadedImage = result.image
         }
 
         if let loadedImage, !Task.isCancelled {
@@ -197,7 +204,7 @@ struct MobileAssetPreview: View {
             .frame(width: 340, alignment: .leading)
         }
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .keptoraMobileGlass(cornerRadius: 18)
+        .keptoraMobileGlass(cornerRadius: 18, tint: nil)
     }
 
     private var details: String {
@@ -229,7 +236,9 @@ final class MobileThumbnailCache: @unchecked Sendable {
     private var memoryObserver: (any NSObjectProtocol)?
 
     private init() {
-        cache.totalCostLimit = 256 * 1024 * 1024 // 256 MB
+        // About 200 MB on 4 GB iPhones (iPhone 11), 256 MB at most: decoded thumbnails count
+        // against the app's memory limit together with PhotoKit's own cache.
+        cache.totalCostLimit = min(256 * 1024 * 1024, Int(ProcessInfo.processInfo.physicalMemory / 20))
         cache.countLimit = 1500
         memoryObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -266,17 +275,17 @@ private final class PhotoImageRequest: @unchecked Sendable {
     private var requestID = PHInvalidImageRequestID
     private var didResume = false
     private var wasCancelled = false
-    private var continuation: CheckedContinuation<UIImage?, Never>?
+    private var continuation: CheckedContinuation<(UIImage?, Bool), Never>?
 
     init(manager: PHImageManager) { self.manager = manager }
 
-    func setContinuation(_ continuation: CheckedContinuation<UIImage?, Never>) {
+    func setContinuation(_ continuation: CheckedContinuation<(UIImage?, Bool), Never>) {
         lock.lock()
         self.continuation = continuation
         let cancelNow = wasCancelled && !didResume
         if cancelNow { didResume = true }
         lock.unlock()
-        if cancelNow { continuation.resume(returning: nil) }
+        if cancelNow { continuation.resume(returning: (nil, false)) }
     }
 
     func setID(_ id: PHImageRequestID) {
@@ -291,7 +300,7 @@ private final class PhotoImageRequest: @unchecked Sendable {
         lock.lock()
         wasCancelled = true
         let id = requestID
-        let cont: CheckedContinuation<UIImage?, Never>?
+        let cont: CheckedContinuation<(UIImage?, Bool), Never>?
         if !didResume, let existing = continuation {
             didResume = true
             cont = existing
@@ -302,7 +311,7 @@ private final class PhotoImageRequest: @unchecked Sendable {
         if id != PHInvalidImageRequestID {
             manager.cancelImageRequest(id)
         }
-        cont?.resume(returning: nil)
+        cont?.resume(returning: (nil, false))
     }
 
     func resumeOnce(_ body: () -> Void) {
@@ -480,6 +489,7 @@ struct MobileFullAssetViewer: View {
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
         }
+        .environment(\.colorScheme, .dark)
     }
 
     @ViewBuilder

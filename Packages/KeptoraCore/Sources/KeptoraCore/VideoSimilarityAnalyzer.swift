@@ -103,7 +103,8 @@ public actor VideoSimilarityAnalyzer {
                 await storeCachedSample(signature, for: asset)
             }
             let bucket = durationBucket(signature.duration)
-            let maxDelta = max(1.5, signature.duration * 0.08 / 0.92)
+            let safeDur = signature.duration.isFinite ? min(max(0, signature.duration), 1e12) : 0
+            let maxDelta = max(1.5, safeDur * 0.08 / 0.92)
             let bucketRadius = Int(ceil(maxDelta / 2.0)) + 1
             let possible = Set((-bucketRadius...bucketRadius).flatMap { durationIndex[bucket + $0] ?? [] })
             var best: (index: Int, distance: Float)?
@@ -180,20 +181,13 @@ public actor VideoSimilarityAnalyzer {
     }
 
     private func featurePrint(_ image: CGImage) -> VNFeaturePrintObservation? {
-        autoreleasepool {
-            let request = VNGenerateImageFeaturePrintRequest()
-            request.revision = VNGenerateImageFeaturePrintRequestRevision1
-            request.imageCropAndScaleOption = .scaleFit
-            do {
-                try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-                return request.results?.first as? VNFeaturePrintObservation
-            } catch {
-                return nil
-            }
-        }
+        VisualSimilarityAnalyzer.computeFeaturePrint(for: image)
     }
 
-    private func durationBucket(_ duration: TimeInterval) -> Int { Int((duration / 2).rounded()) }
+    private func durationBucket(_ duration: TimeInterval) -> Int {
+        guard duration.isFinite else { return 0 }
+        return Int((min(max(0, duration), 1e12) / 2).rounded())
+    }
 
     private func durationMatches(_ lhs: TimeInterval, _ rhs: TimeInterval) -> Bool {
         abs(lhs - rhs) <= max(1.5, max(lhs, rhs) * 0.08)

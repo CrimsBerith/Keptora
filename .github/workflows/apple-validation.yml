@@ -132,7 +132,9 @@ jobs:
 
   native-ios:
     runs-on: macos-26
-    timeout-minutes: 35
+    # Simulator prep + build (~12 min), Debug tests (~14 min) and the ReleaseTesting build and
+    # tests (up to 10 min) do not fit in 35 minutes on macos-26 runners.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - name: Prepare iPhone simulator with actual media
@@ -147,6 +149,10 @@ jobs:
             -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 360 \
             -only-testing:KeptoraiOSUITests/KeptoraiOSUITests/testGrantPhotosAccessForRealMedia \
             test-without-building
+      # MobilePurchaseStoreKitTests is skipped here: StoreKit Testing cannot save its
+      # configuration in GitHub's iOS simulators (SKInternalErrorDomain 3, also on an erased
+      # simulator), so purchases fail and restore hangs. Run it locally before a release; the
+      # shared purchase flow is covered on macOS by native-storekit.
       - name: iPhone unit and product UI tests
         run: |
           xcodebuild -project Keptora.xcodeproj -scheme KeptoraiOS \
@@ -157,6 +163,7 @@ jobs:
             -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
             -maximum-test-execution-time-allowance 360 \
             -only-testing:KeptoraiOSTests \
+            -skip-testing:KeptoraiOSTests/MobilePurchaseStoreKitTests \
             -only-testing:KeptoraiOSUITests/KeptoraiOSUITests/testStartupSetupCanContinueWithDeniedPhotosAndConnectFiles \
             -only-testing:KeptoraiOSUITests/KeptoraiOSUITests/testManualArchiveSelectionRetainsItemsWhenFiltering \
             -only-testing:KeptoraiOSUITests/KeptoraiOSUITests/testVerySimilarKeeperAndSelectOthersWorkInsideGallery \
@@ -183,7 +190,8 @@ jobs:
             -destination "platform=iOS Simulator,id=$KEPTORA_SIMULATOR_ID" -derivedDataPath Build/CI \
             -resultBundlePath Build/iPhoneReleaseTesting.xcresult \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
-            -parallel-testing-enabled NO -only-testing:KeptoraiOSTests test
+            -parallel-testing-enabled NO -only-testing:KeptoraiOSTests \
+            -skip-testing:KeptoraiOSTests/MobilePurchaseStoreKitTests test
       - name: Export iPhone screenshots and diagnostics
         if: always()
         run: |
@@ -228,3 +236,4 @@ jobs:
           name: storekit-test-evidence
           path: Build/*.xcresult
           retention-days: 14
+

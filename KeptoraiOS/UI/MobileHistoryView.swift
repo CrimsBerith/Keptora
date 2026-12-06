@@ -40,7 +40,8 @@ struct MobileHistoryView: View {
                                 .font(.headline)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(MobileKeptoraDesign.accent)
+                        // accent is a light text tint in dark mode; white labels need the deeper fill.
+                        .tint(MobileKeptoraDesign.accentFill)
                         .controlSize(.large)
                     }
                 } else {

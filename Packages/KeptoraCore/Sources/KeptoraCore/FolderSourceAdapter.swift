@@ -61,22 +61,25 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
         ) else { throw UniversalScanError.inaccessibleAsset(rootURL.lastPathComponent) }
 
         var assets: [UniversalMediaAsset] = []
-        var visitedDirInodes = Set<String>()
+        var visitedDirIdentities = Set<String>()
         while let url = enumerator.nextObject() as? URL {
             try Task.checkCancellation(); try await control?.waitIfPaused()
             let filename = url.lastPathComponent
             if filename.hasPrefix(".") && filename.lowercased().hasSuffix(".icloud") {
                 continue
             }
-            if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+            let dirFlags = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileResourceIdentifierKey])
+            if dirFlags?.isSymbolicLink == true {
+                if dirFlags?.isDirectory == true { enumerator.skipDescendants() }
+                continue
+            }
+            if dirFlags?.isDirectory == true {
                 if configuration.excludesDirectory(filename) {
                     enumerator.skipDescendants(); continue
                 }
-                if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-                   let inode = attrs[.systemFileNumber] as? NSNumber {
-                    let dev = (attrs[.systemNumber] as? NSNumber)?.uint64Value ?? 0
-                    let identity = "\(dev):\(inode.uint64Value)"
-                    if !visitedDirInodes.insert(identity).inserted {
+                if let resourceID = dirFlags?.fileResourceIdentifier {
+                    let identity = String(describing: resourceID)
+                    if !visitedDirIdentities.insert(identity).inserted {
                         enumerator.skipDescendants(); continue
                     }
                 }
@@ -133,16 +136,23 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
     ) async throws -> CGImage {
         guard case .file(let url) = asset.reference, asset.mediaKind == .image else { throw UniversalScanError.unsupportedReference }
         try await ensureLocal(url, allowNetwork: allowNetwork)
-        guard
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
-                kCGImageSourceCreateThumbnailWithTransform: true
-              ] as CFDictionary) else {
-            throw UniversalScanError.inaccessibleAsset(asset.displayName)
-        }
-        return image
+        let name = asset.displayName
+        return try await Task.detached(priority: .utility) {
+            try await MediaWorkGate.thumbnails.withPermit {
+                try Task.checkCancellation()
+                guard let image = autoreleasepool(invoking: { () -> CGImage? in
+                    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+                    return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
+                        kCGImageSourceCreateThumbnailWithTransform: true
+                    ] as CFDictionary)
+                }) else {
+                    throw UniversalScanError.inaccessibleAsset(name)
+                }
+                return image
+            }
+        }.value
     }
 
     public func similarityVideoSample(
@@ -170,8 +180,11 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
             throw UniversalScanError.inaccessibleAsset(url.lastPathComponent)
         }
         let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
-        let values = try url.resourceValues(forKeys: keys)
-        guard values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus == .notDownloaded else { return }
+        var uncached = url
+        uncached.removeCachedResourceValue(forKey: .isUbiquitousItemKey)
+        uncached.removeCachedResourceValue(forKey: .ubiquitousItemDownloadingStatusKey)
+        let values = try uncached.resourceValues(forKeys: keys)
+        guard values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus != .current else { return }
         guard allowNetwork else { throw UniversalScanError.networkRequired(url.lastPathComponent) }
         try FileManager.default.startDownloadingUbiquitousItem(at: url)
         for _ in 0..<120 {
@@ -179,7 +192,7 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
             var refreshedURL = url
             refreshedURL.removeCachedResourceValue(forKey: .ubiquitousItemDownloadingStatusKey)
             let fresh = try refreshedURL.resourceValues(forKeys: keys)
-            if fresh.ubiquitousItemDownloadingStatus != .notDownloaded { return }
+            if fresh.ubiquitousItemDownloadingStatus == .current { return }
             try await Task.sleep(for: .milliseconds(250))
         }
         throw UniversalScanError.resourceUnavailable(url.lastPathComponent)

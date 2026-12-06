@@ -67,6 +67,7 @@ enum MacLibraryPresentation { case main, sources, review, settings }
 final class MacArchiveModel: ObservableObject {
     @Published var assets: [UniversalMediaAsset] = [] { didSet { invalidateScope(); analysisCacheDirty = true } }
     private var cachedScopedAssets: [UniversalMediaAsset]?
+    private var cachedSelected: [UniversalMediaAsset]?
     private var cachedAlbums: [MediaAlbum]?
     private var cachedReviewGroups: [LibraryReviewGroup]?
     @Published private(set) var gallery = MacGalleryProjection.empty
@@ -139,6 +140,7 @@ final class MacArchiveModel: ObservableObject {
     func waitForGalleryProjection() async { await galleryBuildTask?.value }
     private func invalidateScope() {
         cachedScopedAssets = nil
+        cachedSelected = nil
         cachedAlbums = nil
         invalidateGalleryProjection()
     }
@@ -147,7 +149,7 @@ final class MacArchiveModel: ObservableObject {
         invalidateGalleryProjection()
         analysisCacheDirty = true
     }
-    @Published var selection: Set<String> = [] { didSet { if sourceReady { persistSelection() } } }
+    @Published var selection: Set<String> = [] { didSet { cachedSelected = nil; if sourceReady { persistSelection() } } }
     @Published var sourceName = L10n.tr("Choose a source")
     @Published var sourceRoot: URL?
     @Published var busy = false
@@ -323,7 +325,7 @@ final class MacArchiveModel: ObservableObject {
     private var fingerprints: [String: UniversalExactFingerprint] = [:]
     private var lastFindingsPublishTime = Date.distantPast
     @Published private(set) var lastCleanupOutcome: LibraryCleanupOutcome?
-    @Published var pendingSelection: [UniversalMediaAsset] = []
+    @Published var pendingSelection: [UniversalMediaAsset] = [] { didSet { cachedSelected = nil } }
     @Published var unresolvedSelectionIDs: Set<String> = []
     @Published var decisions = (UserDefaults.standard.data(forKey: "Keptora.ReviewDecisions.Mac").flatMap { try? JSONDecoder().decode(LibraryReviewDecisions.self, from: $0) }) ?? LibraryReviewDecisions() { didSet { invalidateGalleryProjection(userInitiated: true) } }
     @Published private(set) var canUndoSelection = false
@@ -366,11 +368,32 @@ final class MacArchiveModel: ObservableObject {
     func groupSuggestionCandidates(_ group: LibraryReviewGroup) -> [UniversalMediaAsset] {
         decisions.candidates(in: group, respecting: reviewGroups)
     }
+    private var pendingAuthorizedSelection: (() -> Void)?
+
     private func selectSuggestions(_ candidates: [UniversalMediaAsset]) {
         let selectable = candidates.filter { !selection.contains($0.id) && !decisions.protectedIDs.contains($0.id) }
         guard !selectable.isEmpty, canEditLibrary, !busy else { return }
-        guard authorizeSuggestions?(selectable.map(\.id)) ?? true else { return }
-        selectItems(selectable)
+        if authorizeSuggestions?(selectable.map(\.id)) ?? true {
+            pendingAuthorizedSelection = nil
+            selectItems(selectable)
+        } else {
+            pendingAuthorizedSelection = { [weak self] in
+                guard let self, self.canEditLibrary, !self.busy else { return }
+                let stillSelectable = candidates.filter { !self.selection.contains($0.id) && !self.decisions.protectedIDs.contains($0.id) }
+                guard !stillSelectable.isEmpty, self.authorizeSuggestions?(stillSelectable.map(\.id)) ?? true else { return }
+                self.selectItems(stillSelectable)
+            }
+        }
+    }
+
+    func completePendingAuthorizedSelection() {
+        let action = pendingAuthorizedSelection
+        pendingAuthorizedSelection = nil
+        action?()
+    }
+
+    func clearPendingAuthorizedSelection() {
+        pendingAuthorizedSelection = nil
     }
     func exactSuggestionCandidates(visibleIDs: Set<String>? = nil) -> [UniversalMediaAsset] {
         decisions.exactSuggestions(reviewGroups).filter { visibleIDs?.contains($0.id) ?? true }
@@ -466,7 +489,7 @@ final class MacArchiveModel: ObservableObject {
             var context = assets[index].context ?? MediaContext()
             context.location = nil
             assets[index] = assets[index].with(context: .some(context), fileRevision: .some(revision))
-            exact.removeAll { $0.assets.contains(where: { $0.id == item.id }) }
+            exact = Self.removing([item.id], from: exact)
             similar = Self.removing([item.id], from: similar)
             similarVideos = Self.removing([item.id], from: similarVideos)
             burstGroups = Self.removing([item.id], from: burstGroups)
@@ -560,7 +583,12 @@ final class MacArchiveModel: ObservableObject {
         task?.cancel(); saveTask?.cancel(); searchTask?.cancel(); analysisSaveTask?.cancel(); recoveryTask?.cancel()
         for token in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     }
-    var selected: [UniversalMediaAsset] { UnifiedLibraryAdapter.uniqueReferences(assets.filter { selection.contains($0.id) } + pendingSelection.filter { selection.contains($0.id) }) }
+    var selected: [UniversalMediaAsset] {
+        if let cachedSelected { return cachedSelected }
+        let computed = UnifiedLibraryAdapter.uniqueReferences(assets.filter { selection.contains($0.id) } + pendingSelection.filter { selection.contains($0.id) })
+        cachedSelected = computed
+        return computed
+    }
     var albums: [MediaAlbum] {
         if let cachedAlbums { return cachedAlbums }
         var values: [String: MediaAlbum] = [:]
@@ -675,7 +703,7 @@ final class MacArchiveModel: ObservableObject {
         photosConnected = latest == .authorized || latest == .limited
         updateConnections()
         if sourceReady && (wasConnected != photosConnected || latest != authorizationBeforeRefresh) { refresh() }
-        else if wasConnected && !sourceReady { pendingSelection = selected; assets = []; exact = []; similar = []; similarVideos = []; coverage = [] }
+        else if wasConnected && !sourceReady { clearUnavailableSourceState() }
     }
     func openPhotosSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos") else { return }
@@ -714,7 +742,26 @@ final class MacArchiveModel: ObservableObject {
         connectedFolders.removeAll { $0.id == id }
         scheduleSave()
         updateConnections()
-        if sourceReady { refresh() } else { pendingSelection = selected; assets = []; exact = []; similar = []; similarVideos = []; coverage = [] }
+        if sourceReady { refresh() } else { clearUnavailableSourceState() }
+    }
+    private func clearUnavailableSourceState() {
+        pendingSelection = selected
+        assets = []
+        exact = []
+        similar = []
+        similarVideos = []
+        burstGroups = []
+        qualityAssessments = [:]
+        analysisIssues = []
+        analysisFailures = [:]
+        sessionProgress = .init()
+        skippedCloudItems = 0
+        skippedPreviews = 0
+        fingerprints = [:]
+        checkpoint = nil
+        checkpointConfiguration = nil
+        checkpointSources = nil
+        coverage = []
     }
     func refresh() {
         guard sourceReady, !operations.isTerminating else { return }
@@ -1210,13 +1257,18 @@ final class MacArchiveModel: ObservableObject {
     }
     private func flushAnalysisCache() async {
         guard persistentSession, analysisCacheDirty else { return }
-        analysisCacheDirty = false; analysisSequence += 1
+        analysisSequence += 1
         let value = MacSavedAnalysis(assets: assets, exact: exact, similar: similar, videos: similarVideos, burstGroups: burstGroups,
             quality: qualityAssessments, progress: sessionProgress, checkpoint: checkpoint,
             configuration: checkpointConfiguration, sources: checkpointSources, fingerprints: fingerprints,
             issues: analysisIssues, failedStages: AnalysisStage.allCases.filter { analysisFailures[$0] != nil })
-        do { try await analysisRepository.save(value, sequence: analysisSequence); analysisCacheMessage = nil }
-        catch { analysisCacheMessage = L10n.tr("Saved scan results are unavailable. Run a new scan; your selection and keep choices are preserved.") }
+        do {
+            try await analysisRepository.save(value, sequence: analysisSequence)
+            analysisCacheDirty = false
+            analysisCacheMessage = nil
+        } catch {
+            analysisCacheMessage = L10n.tr("Saved scan results are unavailable. Run a new scan; your selection and keep choices are preserved.")
+        }
     }
     func repairPersistence() async {
         guard canRepairPersistence else { return }
@@ -1290,10 +1342,12 @@ final class MacArchiveModel: ObservableObject {
             guard let data = bitmap.representation(using: .jpeg, properties: [:]) else { throw CocoaError(.coderInvalidValue) }
             return data
         }
-        let copy = try jpeg(color: .systemBlue), different = try jpeg(color: .systemOrange)
-        for (url, data) in [(first.appendingPathComponent("original.jpg"), copy), (second.appendingPathComponent("copy.jpg"), copy),
-                            (first.appendingPathComponent("holiday.jpg"), different)] {
-            if !FileManager.default.fileExists(atPath: url.path) { try data.write(to: url) }
+        if (try? FileManager.default.contentsOfDirectory(atPath: first.path))?.isEmpty ?? true {
+            let copy = try jpeg(color: .systemBlue), different = try jpeg(color: .systemOrange)
+            for (url, data) in [(first.appendingPathComponent("original.jpg"), copy), (second.appendingPathComponent("copy.jpg"), copy),
+                                (first.appendingPathComponent("holiday.jpg"), different)] {
+                if !FileManager.default.fileExists(atPath: url.path) { try data.write(to: url) }
+            }
         }
         for folder in [first, second] {
             let adapter = FolderSourceAdapter(rootURL: folder, cleanupAvailable: true)

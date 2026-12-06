@@ -21,10 +21,11 @@ struct KeptoraiOSApp: App {
                 .environmentObject(purchase)
                 .environment(\.locale, activeLocale)
                 .task {
+                    async let purchaseRefresh: Void = purchase.refresh(silentOnFailure: true)
                     await store.restoreSavedSource()
                     await store.handleAppLaunchAuthorization()
                     store.startupSourcesPrepared = true
-                    await purchase.refresh()
+                    await purchaseRefresh
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {

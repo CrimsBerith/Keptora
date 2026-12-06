@@ -124,9 +124,9 @@ public actor LibraryAnalysisCoordinator {
                     Task { await self.progress(.exact, done: done, total: total) }
                 }
             try Task.checkCancellation()
+            await complete(.exact, count: assets.count, issues: result.issues)
             await receive(.exact(configuredExact(result.groups), result.fingerprintsByAssetID, result.assets, result.issues))
             await receive(.metrics(.exact, await scanner.metrics))
-            await complete(.exact, count: assets.count, issues: result.issues)
         } catch is CancellationError { throw CancellationError() }
         catch { await fail(.exact, error: error) }
     }
@@ -143,9 +143,9 @@ public actor LibraryAnalysisCoordinator {
                 }
             try Task.checkCancellation()
             let issues = await analyzer.issues
+            await complete(.photos, count: assets.filter { $0.mediaKind == .image }.count, issues: issues)
             await receive(.photos(configuredSimilar(groups), await analyzer.qualityAssessments, issues))
             await receive(.metrics(.photos, await analyzer.metrics))
-            await complete(.photos, count: assets.filter { $0.mediaKind == .image }.count, issues: issues)
         } catch is CancellationError { throw CancellationError() }
         catch { await fail(.photos, error: error) }
     }

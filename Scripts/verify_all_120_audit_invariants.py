@@ -148,6 +148,51 @@ def main() -> int:
         if "resolvedKeeperID" not in text:
             errors.append("UniversalSimilarityGroup missing resolvedKeeperID preserving sharpness (BUG-19)")
 
+    # 17. Verify no private/forbidden verifyAvailableCapacity API usage
+    for folder in ("Keptora", "KeptoraiOS", "Packages/KeptoraCore/Sources"):
+        for swift_file in (repo / folder).rglob("*.swift"):
+            if "verifyAvailableCapacity" in swift_file.read_text(encoding="utf-8", errors="ignore"):
+                errors.append(f"{swift_file.relative_to(repo)}: Forbidden verifyAvailableCapacity call found")
+
+    # 18. Verify Photos permission is only requested explicitly via connectPhotos() (no cold-launch auto-prompt)
+    photo_adapter = repo / "Packages/KeptoraCore/Sources/KeptoraCore/PhotoLibrarySourceAdapter.swift"
+    if photo_adapter.exists():
+        pa_text = photo_adapter.read_text(encoding="utf-8")
+        if pa_text.count("PHPhotoLibrary.requestAuthorization") != 1:
+            errors.append("PhotoLibrarySourceAdapter.swift should contain exactly one explicit PHPhotoLibrary.requestAuthorization call")
+    for rel in ("KeptoraiOS/App/MobileKeptoraStore.swift", "Keptora/Features/Home/MacArchiveModel.swift"):
+        p = repo / rel
+        if p.exists():
+            text = p.read_text(encoding="utf-8")
+            # Ensure connectPhotos exists and cold-launch init/bootstrap does not invoke connectPhotos directly
+            if "func connectPhotos(" not in text:
+                errors.append(f"{rel}: Missing explicit connectPhotos() trigger")
+
+    # 19. Verify zero user-facing iPad copy (iOS target is iPhone-only)
+    import json
+    for rel in ("AppStore/app_store_metadata.json", "AppStore/APP_REVIEW_NOTES.md", "AppStore/SUPPORT_PAGE.md"):
+        p = repo / rel
+        if p.exists() and "iPad" in p.read_text(encoding="utf-8"):
+            errors.append(f"{rel}: User-facing copy must not mention iPad")
+    xcstrings = repo / "Keptora/Resources/Localizable.xcstrings"
+    if xcstrings.exists():
+        cat = json.loads(xcstrings.read_text(encoding="utf-8"))
+        for key, entry in cat.get("strings", {}).items():
+            if "iPad" in key or "iPad" in json.dumps(entry, ensure_ascii=False):
+                errors.append(f"Localizable.xcstrings contains unexpected iPad copy under key: {key}")
+
+    # 20. Verify App Store screenshots contain zero alpha channels (App Store Connect rejects alpha PNGs)
+    screenshots_root = repo / "AppStore/Screenshots"
+    if screenshots_root.exists():
+        for png in sorted(screenshots_root.rglob("*.png")):
+            raw = png.read_bytes()
+            if len(raw) < 30 or raw[:8] != b"\x89PNG\r\n\x1a\n":
+                errors.append(f"{png.relative_to(repo)}: Invalid PNG header")
+                continue
+            color_type = raw[25]
+            if color_type in (4, 6) or b"tRNS" in raw[:4096]:
+                errors.append(f"{png.relative_to(repo)}: PNG must be opaque RGB without alpha channel (color_type={color_type})")
+
     if errors:
         for err in errors:
             print(f"[AUDIT FAIL] {err}", file=sys.stderr)

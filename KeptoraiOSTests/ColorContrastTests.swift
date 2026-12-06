@@ -13,6 +13,9 @@ final class ColorContrastTests: XCTestCase {
         let textColors: [(String, Color)] = [
             ("secondaryInk", MobileKeptoraDesign.secondaryInk),
             ("accent", MobileKeptoraDesign.accent),
+            ("violet", MobileKeptoraDesign.violet),
+            ("cyan", MobileKeptoraDesign.cyan),
+            ("coral", MobileKeptoraDesign.coral),
             ("danger", MobileKeptoraDesign.danger),
             ("success", MobileKeptoraDesign.success),
             ("warning", MobileKeptoraDesign.warning)

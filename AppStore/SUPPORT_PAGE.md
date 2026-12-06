@@ -60,4 +60,4 @@ On iPhone, open Settings in Keptora and choose a language. On Mac, open **Keptor
 
 ## Known boundaries
 
-Keptora 1.0 has no account, cloud sync, collaboration or Windows version. It cannot access WhatsApp’s private chat storage; it can clean WhatsApp media that you saved to Photos or exported to a folder.
+Keptora has no account, cloud sync, collaboration or Windows version. It cannot access WhatsApp’s private chat storage; it can clean WhatsApp media that you saved to Photos or exported to a folder.

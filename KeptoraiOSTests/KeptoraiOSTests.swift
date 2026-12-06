@@ -256,6 +256,61 @@ final class KeptoraiOSTests: XCTestCase {
         XCTAssertNil(controller.product)
         XCTAssertFalse(controller.isWorking)
     }
+
+    func testPersistHistoryCompactsOperationsInUserDefaultsAndStillRestoresFolder() async throws {
+        let defaults = UserDefaults.standard
+        let keys = [AppStorageKeys.iOSCleanupHistory, "Keptora.ManualSelection.unified.iOS"]
+        let previous = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, previous) {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+        defaults.removeObject(forKey: AppStorageKeys.iOSCleanupHistory)
+        defaults.removeObject(forKey: "Keptora.ManualSelection.unified.iOS")
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("compact-history-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileURL = root.appendingPathComponent("item.jpg")
+        try Data("sample-bytes".utf8).write(to: fileURL)
+
+        let store = MobileKeptoraStore()
+        store.connectLocalFolderForTesting(root)
+        await store.loadCatalogue()
+        let item = try XCTUnwrap(store.assets.first)
+        store.selectedLibraryIDs = [item.id]
+        let removed = await store.cleanupLibrarySelection(expectedIDs: [item.id], reviewedAssets: [item])
+        XCTAssertTrue(removed)
+
+        // UserDefaults persists metadata without large operation arrays; relaunch + restore rehydrates from manifest.
+        let storedData = try XCTUnwrap(defaults.data(forKey: AppStorageKeys.iOSCleanupHistory))
+        let storedEntries = try JSONDecoder().decode([MobileKeptoraStore.CleanupHistoryEntry].self, from: storedData)
+        XCTAssertEqual(storedEntries.first?.itemCount, 1)
+        XCTAssertEqual(storedEntries.first?.folderRecord?.operations.isEmpty, true)
+
+        let entry = try XCTUnwrap(storedEntries.first)
+        let relaunched = MobileKeptoraStore()
+        await relaunched.restore(entry)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+    }
+
+    func testLargeSelectionCompactsUserDefaultsWhileSavingToRepository() async {
+        let defaults = UserDefaults.standard
+        let selectionKey = "Keptora.ManualSelection.unified.iOS"
+        let previous = defaults.object(forKey: selectionKey)
+        defer {
+            if let previous { defaults.set(previous, forKey: selectionKey) } else { defaults.removeObject(forKey: selectionKey) }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("large-sel-\(UUID().uuidString)")
+        let store = MobileKeptoraStore()
+        store.connectLocalFolderForTesting(root)
+        await store.loadCatalogue()
+        let largeSet = Set((0..<2_600).map { "item-\($0)" })
+        store.replaceLibrarySelection(largeSet)
+        XCTAssertNil(defaults.object(forKey: selectionKey))
+        store.replaceLibrarySelection([])
+    }
 }
 
 private actor FakeMobilePhotosDeletionAdapter: MobilePhotosDeletionAdapter {

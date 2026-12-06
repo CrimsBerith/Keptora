@@ -19,8 +19,10 @@ public struct MobileSwipeCleanView: View {
     var onFinish: (() -> Void)? = nil
 
     @State private var currentIndex: Int = 0
-    @State private var dragOffset: CGSize = .zero
-    @State private var dragRotation: Double = 0
+    /// Drag position lives in its own observable object. Only the card's transform and the
+    /// swipe badges read it, so a drag redraws those two views instead of the whole screen
+    /// (which also counts the selection) on every frame.
+    @State private var drag = SwipeDragModel()
     @State private var isProcessingSwipe: Bool = false
     @State private var swipeAnimationTask: Task<Void, Never>?
     @State private var history: [SwipeHistoryEntry] = []
@@ -129,6 +131,16 @@ public struct MobileSwipeCleanView: View {
             .sheet(isPresented: $showReviewSheet) {
                 MobileSelectionReviewSheet()
             }
+            .onChange(of: store.selectedTab) { _, tab in
+                if tab == .history {
+                    showReviewSheet = false
+                    dismiss()
+                }
+            }
+            .onChange(of: store.assets) { _, currentAssets in
+                let liveIDs = Set(currentAssets.map(\.id))
+                history.removeAll { !liveIDs.contains($0.asset.id) }
+            }
             .alert("Removal Not Completed", isPresented: Binding(
                 get: { removalAlert != nil },
                 set: { if !$0 { removalAlert = nil } }
@@ -141,8 +153,7 @@ public struct MobileSwipeCleanView: View {
                 swipeAnimationTask?.cancel()
                 swipeAnimationTask = nil
                 isProcessingSwipe = false
-                dragOffset = .zero
-                dragRotation = 0
+                drag.reset()
             }
         }
     }
@@ -165,7 +176,10 @@ public struct MobileSwipeCleanView: View {
                 }
 
                 if selectedInDeckCount > 0 {
-                    Text(L10n.format("%lld marked · %@", selectedInDeckCount, ByteCountFormatter.string(fromByteCount: selectedBytesInDeck, countStyle: .file)))
+                    let markedText = selectedBytesInDeck > 0
+                        ? L10n.format("%lld marked · %@", selectedInDeckCount, ByteCountFormatter.string(fromByteCount: selectedBytesInDeck, countStyle: .file))
+                        : L10n.format("%lld selected", selectedInDeckCount)
+                    Text(markedText)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(MobileKeptoraDesign.danger)
                 }
@@ -185,9 +199,9 @@ public struct MobileSwipeCleanView: View {
                             .id(next.id)
                             .frame(width: cardWidth, height: cardHeight)
                             .scaleEffect(0.94)
-                            .offset(y: 10)
-                            .opacity(0.85)
+                            .offset(y: 12)
                             .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
 
                     // Foreground active card
@@ -195,8 +209,7 @@ public struct MobileSwipeCleanView: View {
                         cardView(for: current, isCurrent: true)
                             .id(current.id)
                             .frame(width: cardWidth, height: cardHeight)
-                            .offset(dragOffset)
-                            .rotationEffect(.degrees(reduceMotion ? 0 : dragRotation))
+                            .modifier(SwipeDragTransform(drag: drag, reduceMotion: reduceMotion))
                             .gesture(dragGesture(cardWidth: cardWidth))
                             .allowsHitTesting(!isProcessingSwipe)
                             .accessibilityAction(named: Text("Mark for removal")) { swipeAction(.delete) }
@@ -289,71 +302,21 @@ public struct MobileSwipeCleanView: View {
 
             // Swipe indicator badges
             if isCurrent {
-                swipeIndicators
+                SwipeIndicators(drag: drag)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.white.opacity(0.16), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.18), radius: 12, x: 0, y: 6)
-    }
-
-    @ViewBuilder
-    private var swipeIndicators: some View {
-        ZStack {
-            // Delete badge (Dragging Left)
-            if dragOffset.width < -30 {
-                VStack {
-                    HStack {
-                        Spacer()
-                        Label("DELETE", systemImage: "trash.fill")
-                            .font(.headline.weight(.black))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .foregroundStyle(.white)
-                            .background(MobileKeptoraDesign.dangerFill, in: RoundedRectangle(cornerRadius: 12))
-                            .opacity(min(Double(-dragOffset.width - 30) / 60.0, 1.0))
-                            .rotationEffect(.degrees(12))
-                            .padding(20)
-                    }
-                    Spacer()
-                }
-            }
-
-            // Keep badge (Dragging Right)
-            if dragOffset.width > 30 {
-                VStack {
-                    HStack {
-                        Label("KEEP", systemImage: "bookmark.fill")
-                            .font(.headline.weight(.black))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .foregroundStyle(.white)
-                            .background(MobileKeptoraDesign.mintFill, in: RoundedRectangle(cornerRadius: 12))
-                            .opacity(min(Double(dragOffset.width - 30) / 60.0, 1.0))
-                            .rotationEffect(.degrees(-12))
-                            .padding(20)
-                        Spacer()
-                    }
-                    Spacer()
-                }
-            }
-
-            // Skip badge (Dragging Up)
-            if dragOffset.height < -40 && abs(dragOffset.width) < 50 {
-                VStack {
-                    Label("SKIP", systemImage: "forward.fill")
-                        .font(.headline.weight(.black))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .foregroundStyle(.white)
-                        .background(Color.secondary.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
-                        .opacity(min(Double(-dragOffset.height - 40) / 60.0, 1.0))
-                        .padding(.top, 24)
-                    Spacer()
-                }
+        // A shape shadow behind the card: shadowing the photo itself costs an offscreen pass
+        // on every frame of a drag.
+        .background {
+            if !MobileDeviceProfile.prefersReducedEffects {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(Color.black.opacity(0.001))
+                    .shadow(color: Color.black.opacity(isCurrent ? 0.22 : 0.10), radius: isCurrent ? 16 : 8, x: 0, y: isCurrent ? 8 : 4)
             }
         }
     }
@@ -362,8 +325,8 @@ public struct MobileSwipeCleanView: View {
         DragGesture()
             .onChanged { value in
                 guard !isProcessingSwipe else { return }
-                dragOffset = value.translation
-                dragRotation = Double(value.translation.width / cardWidth) * 16
+                drag.offset = value.translation
+                drag.rotation = Double(value.translation.width / cardWidth) * 16
             }
             .onEnded { value in
                 guard !isProcessingSwipe else { return }
@@ -376,8 +339,7 @@ public struct MobileSwipeCleanView: View {
                     swipeAction(.skip)
                 } else {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-                        dragOffset = .zero
-                        dragRotation = 0
+                        drag.reset()
                     }
                 }
             }
@@ -402,15 +364,14 @@ public struct MobileSwipeCleanView: View {
             guard store.selectedLibraryIDs.contains(current.id) else {
                 history.removeLast()
                 isProcessingSwipe = false
-                dragOffset = .zero
-                dragRotation = 0
+                drag.reset()
                 removalAlert = store.errorMessage ?? L10n.tr("This item cannot be selected for removal.")
                 store.errorMessage = nil
                 return
             }
             withAnimation(.easeOut(duration: 0.22)) {
-                dragOffset = CGSize(width: -500, height: 0)
-                dragRotation = -15
+                drag.offset = CGSize(width: -500, height: 0)
+                drag.rotation = -15
             }
             finishSwipeAfterAnimation()
 
@@ -429,8 +390,8 @@ public struct MobileSwipeCleanView: View {
 
     private func animateOut(to x: CGFloat, y: CGFloat = 0) {
         withAnimation(.easeOut(duration: 0.22)) {
-            dragOffset = CGSize(width: x, height: y)
-            dragRotation = x == 0 ? 0 : (x > 0 ? 15 : -15)
+            drag.offset = CGSize(width: x, height: y)
+            drag.rotation = x == 0 ? 0 : (x > 0 ? 15 : -15)
         }
         finishSwipeAfterAnimation()
     }
@@ -441,9 +402,11 @@ public struct MobileSwipeCleanView: View {
             do { try await Task.sleep(for: .milliseconds(220)) }
             catch { return }
             guard !Task.isCancelled else { return }
+            // The next card takes the top position without sliding back from the edge.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { drag.reset() }
             withAnimation(.easeInOut(duration: 0.18)) {
-                dragOffset = .zero
-                dragRotation = 0
                 currentIndex += 1
                 isProcessingSwipe = false
             }
@@ -460,8 +423,7 @@ public struct MobileSwipeCleanView: View {
             store.replaceLibrarySelection(store.selectedLibraryIDs.subtracting([last.asset.id]))
         }
         withAnimation(.spring()) {
-            dragOffset = .zero
-            dragRotation = 0
+            drag.reset()
         }
     }
 
@@ -578,6 +540,91 @@ public struct MobileSwipeCleanView: View {
             .padding(.horizontal, 24)
 
             Spacer()
+        }
+    }
+}
+
+/// Offset and tilt of the top card. Reading the drag here keeps per-frame updates local.
+private struct SwipeDragTransform: ViewModifier {
+    let drag: SwipeDragModel
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .offset(drag.offset)
+            .rotationEffect(.degrees(reduceMotion ? 0 : drag.rotation))
+    }
+}
+
+@Observable
+final class SwipeDragModel {
+    var offset: CGSize = .zero
+    var rotation: Double = 0
+
+    func reset() {
+        offset = .zero
+        rotation = 0
+    }
+}
+
+private struct SwipeIndicators: View {
+    let drag: SwipeDragModel
+
+    var body: some View {
+        let dragOffset = drag.offset
+        ZStack {
+            // Delete badge (Dragging Left)
+            if dragOffset.width < -30 {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Label("DELETE", systemImage: "trash.fill")
+                            .font(.headline.weight(.black))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(.white)
+                            .background(MobileKeptoraDesign.dangerFill, in: RoundedRectangle(cornerRadius: 12))
+                            .opacity(min(Double(-dragOffset.width - 30) / 60.0, 1.0))
+                            .rotationEffect(.degrees(12))
+                            .padding(20)
+                    }
+                    Spacer()
+                }
+            }
+
+            // Keep badge (Dragging Right)
+            if dragOffset.width > 30 {
+                VStack {
+                    HStack {
+                        Label("KEEP", systemImage: "bookmark.fill")
+                            .font(.headline.weight(.black))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(.white)
+                            .background(MobileKeptoraDesign.mintFill, in: RoundedRectangle(cornerRadius: 12))
+                            .opacity(min(Double(dragOffset.width - 30) / 60.0, 1.0))
+                            .rotationEffect(.degrees(-12))
+                            .padding(20)
+                        Spacer()
+                    }
+                    Spacer()
+                }
+            }
+
+            // Skip badge (Dragging Up)
+            if dragOffset.height < -40 && abs(dragOffset.width) < 50 {
+                VStack {
+                    Label("SKIP", systemImage: "forward.fill")
+                        .font(.headline.weight(.black))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(.white)
+                        .background(Color.secondary.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
+                        .opacity(min(Double(-dragOffset.height - 40) / 60.0, 1.0))
+                        .padding(.top, 24)
+                    Spacer()
+                }
+            }
         }
     }
 }

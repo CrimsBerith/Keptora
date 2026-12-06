@@ -48,6 +48,7 @@ struct MobileGalleryCellContext {
     var selectedIDs: Set<String> = []
     var protectedIDs: Set<String> = []
     var quality: [String: QualityAssessment] = [:]
+    var showKeepActionOnTile = false
     /// A scan or analysis is running; "Keep This" waits for it.
     var isBusy = false
     var isCleaningUp = false
@@ -72,6 +73,7 @@ struct MobileGalleryCellState: Equatable {
     /// Localization key of the keeper badge, when this item is the suggested keeper.
     var keeperLabel: String?
     var showsKeep = false
+    var showsKeepButton = false
     var keepEnabled = true
     var accessibilityLabel = ""
 }
@@ -150,6 +152,8 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
     private let loader = MobileGalleryThumbnailLoader.shared
     private let refreshControl = UIRefreshControl()
     private var lastTopRowUpdate = Date.distantPast
+    /// Catches the last store change inside a throttle window so hosted rows never stay stale.
+    private var trailingRowRefresh: Task<Void, Never>?
 
     func attach(to collectionView: UICollectionView) {
         self.collectionView = collectionView
@@ -226,6 +230,16 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
         entries = newEntries
         entryByAssetID = byAsset
         dataSource.apply(snapshot, animatingDifferences: false)
+        invalidateSelfSizingLayout()
+    }
+
+    private func invalidateSelfSizingLayout() {
+        DispatchQueue.main.async { [weak self] in
+            guard let collectionView = self?.collectionView else { return }
+            UIView.performWithoutAnimation {
+                collectionView.collectionViewLayout.invalidateLayout()
+            }
+        }
     }
 
     /// Selection, protection, scan state and the SwiftUI rows change far more often than the
@@ -234,20 +248,42 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
     private func refreshVisibleCells(reloadTop: Bool = false) {
         guard let collectionView, let dataSource else { return }
         let now = Date()
-        let shouldReloadTop = reloadTop || now.timeIntervalSince(lastTopRowUpdate) >= 0.35
+        // Hosted SwiftUI rows (header, block titles, group actions) are the expensive part of a
+        // refresh. During a scan the store changes several times a second; rebuilding them on
+        // every change made older iPhones drop frames, so they refresh at most every 0.25 s.
+        let elapsed = now.timeIntervalSince(lastTopRowUpdate)
+        let rowsDue = reloadTop || elapsed >= 0.25
+        if rowsDue {
+            lastTopRowUpdate = now
+            trailingRowRefresh?.cancel()
+            trailingRowRefresh = nil
+        } else {
+            scheduleTrailingRowRefresh(after: 0.25 - elapsed)
+        }
+        var updatedHostedRow = false
         for indexPath in collectionView.indexPathsForVisibleItems {
             guard let item = dataSource.itemIdentifier(for: indexPath),
                   let cell = collectionView.cellForItem(at: indexPath) else { continue }
             if case .asset = item {
                 if let cell = cell as? MobileGalleryAssetCell { configureAsset(cell, item: item, reloadImage: false) }
-            } else if item == .top {
-                if shouldReloadTop {
-                    lastTopRowUpdate = now
-                    configureRow(cell, item: item)
-                }
-            } else {
+            } else if rowsDue {
                 configureRow(cell, item: item)
+                updatedHostedRow = true
             }
+        }
+        if updatedHostedRow {
+            invalidateSelfSizingLayout()
+        }
+    }
+
+    private func scheduleTrailingRowRefresh(after delay: TimeInterval) {
+        guard trailingRowRefresh == nil else { return }
+        let nanoseconds = UInt64(max(delay, 0.05) * 1_000_000_000)
+        trailingRowRefresh = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard let self, !Task.isCancelled else { return }
+            self.trailingRowRefresh = nil
+            self.refreshVisibleCells(reloadTop: true)
         }
     }
 
@@ -267,6 +303,7 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
             protected: protected,
             keeperLabel: kept ? keeperKey : nil,
             showsKeep: !entry.groups.isEmpty && !kept,
+            showsKeepButton: context.showKeepActionOnTile && !entry.groups.isEmpty && !kept,
             keepEnabled: !context.isBusy && !context.isCleaningUp,
             accessibilityLabel: spoken.joined(separator: ", ")
         )
@@ -291,8 +328,11 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
         case .footer(let block, let id): view = configuration.footer(block, id)
         case .asset: return
         }
-        cell.contentConfiguration = UIHostingConfiguration { view }.margins(.all, 0)
+        cell.contentConfiguration = UIHostingConfiguration {
+            view.frame(maxWidth: .infinity, alignment: .leading)
+        }.margins(.all, 0)
         cell.backgroundConfiguration = .clear()
+        cell.invalidateIntrinsicContentSize()
     }
 
     @objc private func handleRefresh() {
@@ -309,19 +349,19 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
         // The provider closure is formed here, on the main actor, and UIKit calls it there.
         UICollectionViewCompositionalLayout { [weak self] index, environment in
             guard let self, let section = self.dataSource?.sectionIdentifier(for: index) else {
-                return Self.rowSection(top: 0, bottom: 0, spacing: 0)
+                return Self.rowSection(top: 0, bottom: 0, spacing: 0, estimatedHeight: 44)
             }
             switch section {
-            case .top: return Self.rowSection(top: 16, bottom: 18, spacing: 0)
-            case .title: return Self.rowSection(top: 4, bottom: 10, spacing: 0)
+            case .top: return Self.rowSection(top: 12, bottom: 10, spacing: 0, estimatedHeight: 320)
+            case .title: return Self.rowSection(top: 2, bottom: 6, spacing: 0, estimatedHeight: 40)
             case .grid: return self.gridSection(environment)
-            case .footers: return Self.rowSection(top: 10, bottom: 18, spacing: 10)
+            case .footers: return Self.rowSection(top: 8, bottom: 12, spacing: 8, estimatedHeight: 80)
             }
         }
     }
 
-    private static func rowSection(top: CGFloat, bottom: CGFloat, spacing: CGFloat) -> NSCollectionLayoutSection {
-        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(120))
+    private static func rowSection(top: CGFloat, bottom: CGFloat, spacing: CGFloat, estimatedHeight: CGFloat = 120) -> NSCollectionLayoutSection {
+        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(estimatedHeight))
         let item = NSCollectionLayoutItem(layoutSize: size)
         let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
         let section = NSCollectionLayoutSection(group: group)
@@ -450,7 +490,7 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
 final class MobileGalleryAssetCell: UICollectionViewCell {
     var onKeep: (() -> Void)?
 
-    #if DEBUG
+    #if DEBUG || KEPTORA_TESTING
     var testDisplayedImage: UIImage? { imageView.image }
     #endif
 
@@ -458,6 +498,7 @@ final class MobileGalleryAssetCell: UICollectionViewCell {
     private let imageView = UIImageView()
     private let placeholderView = UIImageView(image: UIImage(systemName: "photo.badge.exclamationmark"))
     private let dimView = UIView()
+    private let ringView = UIView()
     private let checkView = UIImageView()
     private let lockBadge = MobileGalleryAssetCell.badge(symbol: "lock.fill", color: UIColor.black.withAlphaComponent(0.70))
     private let keeperBadge = MobileGalleryAssetCell.badge(symbol: "bookmark.fill", color: UIColor(MobileKeptoraDesign.mintFill).withAlphaComponent(0.90))
@@ -474,7 +515,8 @@ final class MobileGalleryAssetCell: UICollectionViewCell {
     private var state: MobileGalleryCellState?
     private var loadToken: MobileGalleryThumbnailLoader.Token?
 
-    private static let checkConfiguration = UIImage.SymbolConfiguration(textStyle: .title2)
+    private static let checkConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)
+    private static let cornerRadius: CGFloat = 10
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -505,11 +547,11 @@ final class MobileGalleryAssetCell: UICollectionViewCell {
     }
 
     private func build() {
-        contentView.layer.cornerRadius = 10
-        contentView.clipsToBounds = true
         container.translatesAutoresizingMaskIntoConstraints = false
         container.backgroundColor = .secondarySystemFill
         container.clipsToBounds = true
+        container.layer.cornerRadius = Self.cornerRadius
+        container.layer.cornerCurve = .continuous
         contentView.addSubview(container)
 
         for view in [imageView, placeholderView, dimView, selectionTarget] {
@@ -522,9 +564,17 @@ final class MobileGalleryAssetCell: UICollectionViewCell {
         placeholderView.tintColor = UIColor(MobileKeptoraDesign.secondaryInk)
         placeholderView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 20)
         placeholderView.isHidden = true
-        dimView.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        dimView.backgroundColor = UIColor.black.withAlphaComponent(0.24)
         dimView.isHidden = true
         dimView.isUserInteractionEnabled = false
+        // Selection and keeper rings sit above the photo, inside the rounded corners.
+        ringView.translatesAutoresizingMaskIntoConstraints = false
+        ringView.isUserInteractionEnabled = false
+        ringView.backgroundColor = .clear
+        ringView.layer.cornerRadius = Self.cornerRadius
+        ringView.layer.cornerCurve = .continuous
+        ringView.isHidden = true
+        container.addSubview(ringView)
 
         let badges = UIStackView(arrangedSubviews: [lockBadge, keeperBadge])
         badges.axis = .horizontal
@@ -549,8 +599,10 @@ final class MobileGalleryAssetCell: UICollectionViewCell {
 
         checkView.translatesAutoresizingMaskIntoConstraints = false
         checkView.preferredSymbolConfiguration = Self.checkConfiguration
-        checkView.backgroundColor = UIColor.black.withAlphaComponent(0.62)
-        checkView.layer.cornerRadius = 16
+        checkView.backgroundColor = UIColor.black.withAlphaComponent(0.22)
+        checkView.layer.cornerRadius = 14
+        checkView.layer.borderColor = UIColor.white.cgColor
+        checkView.layer.borderWidth = 1.5
         checkView.clipsToBounds = true
         checkView.contentMode = .center
         checkView.isUserInteractionEnabled = false
@@ -563,11 +615,15 @@ final class MobileGalleryAssetCell: UICollectionViewCell {
         container.addSubview(keepButton)
 
         NSLayoutConstraint.activate([
-            // Matches the SwiftUI cell's 4 pt inner padding.
-            container.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
-            container.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
-            container.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
-            container.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
+            // The section's 4 pt spacing separates the tiles; the photo fills its cell.
+            container.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            container.topAnchor.constraint(equalTo: contentView.topAnchor),
+            container.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            ringView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            ringView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            ringView.topAnchor.constraint(equalTo: container.topAnchor),
+            ringView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             imageView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             imageView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             imageView.topAnchor.constraint(equalTo: container.topAnchor),
@@ -582,20 +638,20 @@ final class MobileGalleryAssetCell: UICollectionViewCell {
             selectionTarget.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             selectionTarget.topAnchor.constraint(equalTo: container.topAnchor),
             selectionTarget.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            badges.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 3),
-            badges.topAnchor.constraint(equalTo: container.topAnchor, constant: 3),
-            mediaBackground.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -3),
-            mediaBackground.topAnchor.constraint(equalTo: container.topAnchor, constant: 3),
+            badges.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 5),
+            badges.topAnchor.constraint(equalTo: container.topAnchor, constant: 5),
+            mediaBackground.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -5),
+            mediaBackground.topAnchor.constraint(equalTo: container.topAnchor, constant: 5),
             mediaLabel.leadingAnchor.constraint(equalTo: mediaBackground.leadingAnchor, constant: 5),
             mediaLabel.trailingAnchor.constraint(equalTo: mediaBackground.trailingAnchor, constant: -5),
             mediaLabel.topAnchor.constraint(equalTo: mediaBackground.topAnchor, constant: 2.5),
             mediaLabel.bottomAnchor.constraint(equalTo: mediaBackground.bottomAnchor, constant: -2.5),
-            checkView.widthAnchor.constraint(equalToConstant: 32),
-            checkView.heightAnchor.constraint(equalToConstant: 32),
-            checkView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -3),
-            checkView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -3),
-            keepButton.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 3),
-            keepButton.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -3),
+            checkView.widthAnchor.constraint(equalToConstant: 28),
+            checkView.heightAnchor.constraint(equalToConstant: 28),
+            checkView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -6),
+            checkView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
+            keepButton.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
+            keepButton.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -2),
             keepButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
             keepButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             keepButton.trailingAnchor.constraint(lessThanOrEqualTo: checkView.leadingAnchor, constant: -2)
@@ -638,17 +694,29 @@ final class MobileGalleryAssetCell: UICollectionViewCell {
         guard state != self.state else { return }
         self.state = state
         dimView.isHidden = !state.selected
-        checkView.image = UIImage(systemName: state.selected ? "checkmark.circle.fill" : "circle")
-        checkView.backgroundColor = state.selected ? UIColor(MobileKeptoraDesign.accentFill) : UIColor.black.withAlphaComponent(0.62)
+        checkView.image = state.selected ? UIImage(systemName: "checkmark") : nil
+        checkView.backgroundColor = state.selected ? UIColor(MobileKeptoraDesign.accentFill) : UIColor.black.withAlphaComponent(0.22)
+        checkView.layer.borderWidth = state.selected ? 2 : 1.5
         checkView.tintColor = .white
+        if state.selected {
+            ringView.isHidden = false
+            ringView.layer.borderColor = UIColor(MobileKeptoraDesign.accentFill).cgColor
+            ringView.layer.borderWidth = 3
+        } else if state.keeperLabel != nil {
+            ringView.isHidden = false
+            ringView.layer.borderColor = UIColor(MobileKeptoraDesign.mintFill).withAlphaComponent(0.85).cgColor
+            ringView.layer.borderWidth = 2
+        } else {
+            ringView.isHidden = true
+        }
         lockBadge.isHidden = !state.protected
         keeperBadge.isHidden = state.keeperLabel == nil
-        keepButton.isHidden = !state.showsKeep
+        keepButton.isHidden = !state.showsKeepButton
         keepButton.isEnabled = state.keepEnabled
         selectionTarget.accessibilityLabel = state.accessibilityLabel
         selectionTarget.accessibilityValue = (state.selected ? L10n.tr("Selected") : L10n.tr("Not selected"))
         selectionTarget.accessibilityTraits = state.selected ? [.button, .selected] : [.button]
-        accessibilityElements = state.showsKeep ? [selectionTarget, keepButton] : [selectionTarget]
+        accessibilityElements = state.showsKeepButton ? [selectionTarget, keepButton] : [selectionTarget]
     }
 
     private func applyMedia(_ asset: UniversalMediaAsset) {
@@ -722,7 +790,8 @@ final class MobileGalleryKeepButton: UIButton {
         configuration.background.backgroundColor = UIColor.black.withAlphaComponent(0.68)
         configuration.background.strokeColor = UIColor(MobileKeptoraDesign.mint).withAlphaComponent(0.60)
         configuration.background.strokeWidth = 0.8
-        configuration.cornerStyle = .capsule
+        configuration.background.backgroundInsets = NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)
+        configuration.background.cornerRadius = 14
         self.configuration = configuration
         accessibilityLabel = L10n.tr("Keep This")
     }
@@ -786,12 +855,14 @@ final class MobileGalleryThumbnailLoader {
         return nil
     }
 
+    private var prefetchTasks: [String: Task<Void, Never>] = [:]
+
     func startCaching(_ assets: [UniversalMediaAsset]) {
         var photos: [PHAsset] = []
         var missing: [String] = []
         for asset in assets {
             guard case .photoLibrary(let identifier) = asset.reference, cachedImage(for: asset) == nil else { continue }
-            if let photo = cachedPHAsset(identifier) { photos.append(photo) } else { missing.append(identifier) }
+            if let photo = cachedPHAsset(identifier) { photos.append(photo) } else if prefetchTasks[identifier] == nil { missing.append(identifier) }
         }
         if !photos.isEmpty {
             manager.startCachingImages(for: photos, targetSize: targetSize, contentMode: .aspectFill, options: options)
@@ -799,23 +870,33 @@ final class MobileGalleryThumbnailLoader {
         guard !missing.isEmpty else { return }
         // An immutable copy: the detached fetch must not capture the main-actor `var`.
         let identifiers = missing
-        // One batched fetch for everything about to scroll in, off the main thread.
-        Task { [weak self] in
+        let task = Task { [weak self] in
             let fetched = await Task.detached(priority: .utility) { () -> [PHAsset] in
+                guard !Task.isCancelled else { return [] }
                 var result: [PHAsset] = []
-                PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil).enumerateObjects { asset, _, _ in result.append(asset) }
+                PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil).enumerateObjects { asset, _, stop in
+                    if Task.isCancelled { stop.pointee = true; return }
+                    result.append(asset)
+                }
                 return result
             }.value
-            guard let self, !fetched.isEmpty else { return }
+            guard let self else { return }
+            for identifier in identifiers { self.prefetchTasks.removeValue(forKey: identifier) }
+            guard !Task.isCancelled, !fetched.isEmpty else { return }
             for photo in fetched { MobilePHAssetCache.shared.setAsset(photo, for: photo.localIdentifier) }
             self.manager.startCachingImages(for: fetched, targetSize: self.targetSize, contentMode: .aspectFill, options: self.options)
         }
+        for identifier in identifiers { prefetchTasks[identifier] = task }
     }
 
     func stopCaching(_ assets: [UniversalMediaAsset]) {
-        let photos = assets.compactMap { asset -> PHAsset? in
-            guard case .photoLibrary(let identifier) = asset.reference else { return nil }
-            return MobilePHAssetCache.shared.asset(for: identifier)
+        var photos: [PHAsset] = []
+        for asset in assets {
+            guard case .photoLibrary(let identifier) = asset.reference else { continue }
+            prefetchTasks.removeValue(forKey: identifier)?.cancel()
+            if let photo = MobilePHAssetCache.shared.asset(for: identifier) {
+                photos.append(photo)
+            }
         }
         guard !photos.isEmpty else { return }
         manager.stopCachingImages(for: photos, targetSize: targetSize, contentMode: .aspectFill, options: options)
@@ -844,43 +925,43 @@ final class MobileGalleryThumbnailLoader {
             let key = Self.cacheKey(for: asset)
             let isVideo = asset.mediaKind == .video
             let pixel = max(Int(Self.pixelSize), 64)
-            let task = Task {
+            let work = Task.detached(priority: .utility) { () -> UIImage? in
+                guard !Task.isCancelled else { return nil }
                 do {
                     try await FolderSourceAdapter(rootURL: url.deletingLastPathComponent(), cleanupAvailable: false).prepareForAccess(url, allowNetwork: false)
                 } catch {
-                    if !token.isCancelled { completion(nil, true) }
-                    return
+                    return nil
                 }
-                var image: UIImage?
-                if isVideo {
-                    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-                    generator.appliesPreferredTrackTransform = true
-                    generator.maximumSize = CGSize(width: pixel, height: pixel)
-                    image = await withTaskCancellationHandler {
-                        if let frame = try? await generator.image(at: CMTime(seconds: 0.2, preferredTimescale: 600)).image {
-                            return UIImage(cgImage: frame)
-                        }
-                        return nil
-                    } onCancel: {
-                        generator.cancelAllCGImageGeneration()
-                    }
-                } else {
-                    let work = Task.detached(priority: .utility) { () -> UIImage? in
-                        try? await MediaWorkGate.thumbnails.withPermit {
-                            guard !Task.isCancelled else { return nil as UIImage? }
-                            return autoreleasepool {
-                                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                                      let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: pixel,
-                                        kCGImageSourceCreateThumbnailWithTransform: true
-                                      ] as CFDictionary) else { return nil }
-                                return UIImage(cgImage: cgImage)
+                guard !Task.isCancelled else { return nil }
+                return try? await MediaWorkGate.thumbnails.withPermit {
+                    guard !Task.isCancelled else { return nil }
+                    if isVideo {
+                        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                        generator.appliesPreferredTrackTransform = true
+                        generator.maximumSize = CGSize(width: pixel, height: pixel)
+                        return await withTaskCancellationHandler {
+                            if let frame = try? await generator.image(at: CMTime(seconds: 0.2, preferredTimescale: 600)).image {
+                                return UIImage(cgImage: frame)
                             }
+                            return nil
+                        } onCancel: {
+                            generator.cancelAllCGImageGeneration()
+                        }
+                    } else {
+                        return autoreleasepool {
+                            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                                  let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                    kCGImageSourceThumbnailMaxPixelSize: pixel,
+                                    kCGImageSourceCreateThumbnailWithTransform: true
+                                  ] as CFDictionary) else { return nil }
+                            return UIImage(cgImage: cgImage)
                         }
                     }
-                    image = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
                 }
+            }
+            let task = Task { @MainActor in
+                let image = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
                 guard !token.isCancelled else { return }
                 if let image { MobileThumbnailCache.shared.setImage(image, forKey: key) }
                 completion(image, true)

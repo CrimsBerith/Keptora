@@ -268,7 +268,8 @@ public actor MediaFingerprintDiskCache {
     private func evictIfNeeded() {
         guard entryCount > maxEntries || totalCost > maximumBytes else { return }
         flushTouches()
-        let entryTarget = maxEntries - maxEntries / 10, byteTarget = maximumBytes - maximumBytes / 10
+        let entryTarget = maxEntries - maxEntries / 10
+        let byteTarget = maximumBytes - maximumBytes / 10
         beginIfNeeded()
         while entryCount > entryTarget || totalCost > byteTarget {
             let victims: [(String, Int)] = withStatement("SELECT key, cost FROM entries ORDER BY last_access ASC LIMIT 256") { statement -> [(String, Int)]? in
@@ -383,7 +384,9 @@ public actor MediaFingerprintDiskCache {
     public func persistToDisk() async {
         await ensureLoaded()
         guard isDirty else { return }
-        let snapshot = entries, url = cacheURL, previous = writeTask
+        let snapshot = entries
+        let url = cacheURL
+        let previous = writeTask
         isDirty = false
         let task = Task.detached(priority: .utility) { () -> Bool in
             _ = await previous?.value
@@ -413,7 +416,9 @@ public actor MediaFingerprintDiskCache {
         if let loadTask {
             task = loadTask
         } else {
-            let url = cacheURL, legacy = legacyURL, limit = maximumBytes * 2
+            let url = cacheURL
+            let legacy = legacyURL
+            let limit = maximumBytes * 2
             task = Task.detached(priority: .utility) {
                 if let legacy { try? FileManager.default.removeItem(at: legacy) }
                 return Self.read(from: url, maximumFileBytes: limit)
@@ -462,7 +467,8 @@ public actor MediaFingerprintDiskCache {
         guard entries.count > maxEntries || currentCost > maximumBytes else { return }
         let entryTarget = maxEntries - maxEntries / 10, byteTarget = maximumBytes - maximumBytes / 10
         let sortedKeys = entries.sorted {
-            let lhs = lastAccess[$0.key] ?? 0, rhs = lastAccess[$1.key] ?? 0
+            let lhs = lastAccess[$0.key] ?? 0
+            let rhs = lastAccess[$1.key] ?? 0
             if lhs != rhs { return lhs < rhs }
             return $0.value.timestamp < $1.value.timestamp
         }
@@ -491,6 +497,7 @@ extension MediaFingerprintDiskCache {
         public let exposureScore: Float?
         public let compositeScore: Float?
         public var quality: QualityAssessment? = nil
+        public var fingerprintAlgorithm: String? = nil
         public let timestamp: TimeInterval
 
         public init(
@@ -502,6 +509,7 @@ extension MediaFingerprintDiskCache {
             sharpnessScore: Float? = nil,
             exposureScore: Float? = nil,
             compositeScore: Float? = nil,
+            fingerprintAlgorithm: String? = nil,
             timestamp: TimeInterval = Date().timeIntervalSince1970
         ) {
             self.assetID = assetID
@@ -512,6 +520,7 @@ extension MediaFingerprintDiskCache {
             self.sharpnessScore = sharpnessScore
             self.exposureScore = exposureScore
             self.compositeScore = compositeScore
+            self.fingerprintAlgorithm = fingerprintAlgorithm
             self.timestamp = timestamp
         }
 
@@ -519,7 +528,7 @@ extension MediaFingerprintDiskCache {
         func with(featurePrintData data: Data?) -> CacheEntry {
             var copy = CacheEntry(assetID: assetID, digest: digest, byteCount: byteCount, coarseHash: coarseHash,
                                   featurePrintData: data, sharpnessScore: sharpnessScore, exposureScore: exposureScore,
-                                  compositeScore: compositeScore, timestamp: timestamp)
+                                  compositeScore: compositeScore, fingerprintAlgorithm: fingerprintAlgorithm, timestamp: timestamp)
             copy.quality = quality
             return copy
         }

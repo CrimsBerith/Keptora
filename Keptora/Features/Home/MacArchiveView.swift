@@ -85,13 +85,17 @@ struct MacSourceSetupView: View {
                     VStack(alignment: .leading, spacing: 18) {
                         MacSessionHealthBanner()
                         Group {
-                        Image("onboarding_privacy").resizable().scaledToFit().frame(maxHeight: 150)
+                        Image("onboarding_privacy")
+                            .resizable()
+                            .aspectRatio(1.5, contentMode: .fit)
+                            .frame(maxWidth: 240)
                             .clipShape(RoundedRectangle(cornerRadius: 20))
                             .overlay {
                                 RoundedRectangle(cornerRadius: 20)
                                     .stroke(KeptoraDesign.borderGradient, lineWidth: 1)
                                     .allowsHitTesting(false)
                             }
+                            .frame(maxWidth: .infinity)
                             .shadow(color: reduceTransparency ? .clear : KeptoraDesign.accentGlow, radius: 16, y: 6)
                             .accessibilityHidden(true)
                         Text("Connect your library").font(.title.bold())
@@ -101,7 +105,7 @@ struct MacSourceSetupView: View {
                         GroupBox {
                             VStack(alignment: .leading, spacing: 12) {
                                 Label("Photos", systemImage: "photo.on.rectangle.angled").font(.headline)
-                                if archive.photosConnected { Label("Photos Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+                                if archive.photosConnected { Label("Photos Connected", systemImage: "checkmark.circle.fill").foregroundStyle(KeptoraDesign.success) }
                                 else if archive.authorization == .notDetermined {
                                     Button("Connect Photos") { archive.connectPhotos() }
                                 } else {
@@ -149,7 +153,7 @@ struct MacSourceSetupView: View {
                         if isStartupSetup { sourceSetupCompleted = true; archive.startFirstScanWhenReady() }
                         dismiss()
                     } label: { Text(isStartupSetup ? LocalizedStringKey("Continue to Library") : LocalizedStringKey("Done")).frame(minHeight: 32) }
-                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(archive.isRequestingPhotosAccess)
+                        .buttonStyle(.borderedProminent).tint(KeptoraDesign.accentFill).keyboardShortcut(.defaultAction).disabled(archive.isRequestingPhotosAccess)
                         .accessibilityIdentifier("mac.sourceSetup.continue")
                 }
                 .padding(.horizontal, 22)
@@ -180,11 +184,6 @@ struct MacSourceSetupView: View {
         .interactiveDismissDisabled(isStartupSetup)
         .onAppear { archive.presentationOwner = .sources }
         .onDisappear { archive.closePresentation() }
-        .task {
-            if isStartupSetup, LibraryAccessPolicy.shouldRequestPhotosAtStartup(archive.authorization) {
-                await archive.requestPhotosAccess(showError: false)
-            }
-        }
         .alert(Text(archive.errorAlertParts.title), isPresented: archive.errorBinding(for: .sources)) {
             Button("OK", role: .cancel) { archive.error = nil }
         } message: { if let detail = archive.errorAlertParts.detail { Text(detail) } }
@@ -224,14 +223,32 @@ struct MacArchiveView: View {
     @FocusState private var keyboardFocus: String?
     @State private var rangeAnchor: String?
     @State private var galleryColumns = 4
-    private func contextBinding<Value>(_ key: WritableKeyPath<MacGalleryContext, Value>) -> Binding<Value> {
-        Binding(get: { archive.galleryContext[keyPath: key] }, set: { archive.galleryContext[keyPath: key] = $0; archive.contextChanged() })
+    private func contextBinding<Value>(_ key: WritableKeyPath<MacGalleryContext, Value>, deferred: Bool = true) -> Binding<Value> {
+        // macOS pickers hand their new selection to the binding while SwiftUI is still updating the view;
+        // publishing there triggers "Publishing changes from within view updates". Picker writes are applied
+        // on the next main-loop turn; text input stays synchronous so typing never lags. Unchanged values are dropped.
+        let model = archive
+        let apply: (Value) -> Void = { newValue in
+            var next = model.galleryContext
+            next[keyPath: key] = newValue
+            guard next != model.galleryContext else { return }
+            model.galleryContext = next; model.contextChanged()
+        }
+        return Binding(get: { model.galleryContext[keyPath: key] }, set: { newValue in
+            if deferred { Task { @MainActor in apply(newValue) } } else { apply(newValue) }
+        })
     }
     private var orderedVisible: [UniversalMediaAsset] { archive.gallery.ordered }
     private var visible: [UniversalMediaAsset] { archive.gallery.visible }
     private var qualityFilter: LibraryQualityFilter { archive.galleryContext.quality ?? .all }
     private var qualityBinding: Binding<LibraryQualityFilter> {
-        Binding(get: { qualityFilter }, set: { archive.galleryContext.quality = $0; archive.contextChanged() })
+        let model = archive
+        return Binding(get: { qualityFilter }, set: { newValue in
+            Task { @MainActor in
+                guard newValue != (model.galleryContext.quality ?? .all) else { return }
+                model.galleryContext.quality = newValue; model.contextChanged()
+            }
+        })
     }
     @FocusState private var searchFocused: Bool
     @State private var restoredPosition = false
@@ -248,6 +265,7 @@ struct MacArchiveView: View {
                     })
                     .onAppear { restorePosition(proxy) }
                     .keptoraOnChange(of: archive.loading) { loading in if !loading { restorePosition(proxy) } }
+                    .keptoraOnChange(of: archive.isGalleryUpdating) { updating in if !updating { restorePosition(proxy) } }
                     .keptoraOnChange(of: archive.assets.count) { restorePosition(proxy) }
                     .keptoraOnChange(of: keyboardFocus) { id in archive.recordFocus(id); if let id { proxy.scrollTo(id, anchor: .center) } }
             }
@@ -303,57 +321,81 @@ struct MacArchiveView: View {
             ZStack {
                 KeptoraBackdrop()
 
-                ScrollView {
-                    VStack(spacing: 14) {
-                        MacPhotosThumbnail(asset: item, pixelSize: 1600, fit: true, allowNetwork: previewNetwork)
-                            .frame(minWidth: 520, minHeight: 380)
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 16)
-                                    .stroke(KeptoraDesign.borderGradient, lineWidth: 1)
-                                    .allowsHitTesting(false)
-                            }
-                        Text(item.displayName)
-                            .font(.headline)
-                            .truncationMode(.middle)
-                            .lineLimit(1)
-                        Text(archive.sourceLabel(item)).font(.caption).foregroundStyle(KeptoraDesign.secondaryInk)
-                        if !previewNetwork && (item.requiresNetwork || { if case .photoLibrary = item.reference { return true }; return false }()) { Button("Download Preview from iCloud") { previewNetwork = true } }
-                        if let date = item.captureDateDescription { Text(date) }
-                        if let context = item.context, let camera = context.camera { Text(camera) }
-                        if let location = item.context?.location {
-                            HStack {
-                                Image(systemName: "location.fill").foregroundStyle(KeptoraDesign.accent)
-                                Text(String(format: "%.5f, %.5f", location.latitude, location.longitude))
-                            }
-                        }
-                        if case .file(let url) = item.reference,
-                           item.context?.location != nil || url.pathExtension.lowercased() == "mov" {
-                            Button("Strip Location for Privacy") {
-                                Task {
-                                    await archive.stripLocationForPrivacy(item)
-                                    inspected = archive.assets.first { $0.id == item.id }
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(spacing: 14) {
+                            MacPhotosThumbnail(asset: item, pixelSize: 1600, fit: true, allowNetwork: previewNetwork)
+                                .frame(minWidth: 480, minHeight: 300)
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 16)
+                                        .stroke(KeptoraDesign.borderGradient, lineWidth: 1)
+                                        .allowsHitTesting(false)
+                                }
+                            Text(item.displayName)
+                                .font(.headline)
+                                .truncationMode(.middle)
+                                .lineLimit(1)
+                            Text(archive.sourceLabel(item)).font(.caption).foregroundStyle(KeptoraDesign.secondaryInk)
+                            if !previewNetwork && (item.requiresNetwork || { if case .photoLibrary = item.reference { return true }; return false }()) { Button("Download Preview from iCloud") { previewNetwork = true } }
+                            if let date = item.captureDateDescription { Text(date) }
+                            if let context = item.context, let camera = context.camera { Text(camera) }
+                            if let location = item.context?.location {
+                                HStack {
+                                    Image(systemName: "location.fill").foregroundStyle(KeptoraDesign.accent)
+                                    Text(String(format: "%.5f, %.5f", location.latitude, location.longitude))
                                 }
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(archive.busy || archive.loading || archive.analyzing)
-                        }
-                        if item.context?.captureDate == nil, let inferred = MetadataDoctorEngine.inferDateFromFilename(item.displayName) {
-                            HStack {
-                                Image(systemName: "calendar.badge.clock").foregroundStyle(KeptoraDesign.accent)
-                                Text(L10n.format("Inferred Date: %@", DateFormatter.localizedString(from: inferred, dateStyle: .medium, timeStyle: .short)))
-                                    .font(.caption)
+                            if case .file = item.reference,
+                               item.mediaKind == .image,
+                               item.context?.location != nil {
+                                Button("Strip Location for Privacy") {
+                                    Task {
+                                        await archive.stripLocationForPrivacy(item)
+                                        inspected = archive.assets.first { $0.id == item.id }
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(archive.busy || archive.loading || archive.analyzing)
+                            }
+                            if item.context?.captureDate == nil, let inferred = MetadataDoctorEngine.inferDateFromFilename(item.displayName) {
+                                HStack {
+                                    Image(systemName: "calendar.badge.clock").foregroundStyle(KeptoraDesign.accent)
+                                    Text(L10n.format("Inferred Date: %@", DateFormatter.localizedString(from: inferred, dateStyle: .medium, timeStyle: .short)))
+                                        .font(.caption)
+                                }
                             }
                         }
-                        HStack(spacing: 12) {
-                            Button("Close") { inspected = nil }
-                                .keyboardShortcut(.cancelAction)
-                            Button(archive.selection.contains(item.id) ? "Deselect" : "Select") { archive.toggleSelection(item) }
-                                .buttonStyle(.borderedProminent)
-                        }
+                        .padding(20)
                     }
-                    .padding(20)
+                    // Actions stay pinned below the preview instead of scrolling out of reach.
+                    HStack(spacing: 12) {
+                        Spacer()
+                        Button("Close") { inspected = nil }
+                            .keyboardShortcut(.cancelAction)
+                        Button(
+                            archive.decisions.protectedIDs.contains(item.id)
+                                ? L10n.tr("Unprotect and Select")
+                                : (archive.selection.contains(item.id) ? L10n.tr("Deselect") : L10n.tr("Select"))
+                        ) {
+                            if archive.decisions.protectedIDs.contains(item.id) {
+                                archive.unprotectAndSelect(item)
+                            } else {
+                                archive.toggleSelection(item)
+                            }
+                        }
+                            .buttonStyle(.borderedProminent)
+                            .tint(KeptoraDesign.accentFill)
+                            .keyboardShortcut(.defaultAction)
+                    }
+                    .controlSize(.large)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+                    .background {
+                        if reduceTransparency { KeptoraDesign.canvas } else { Rectangle().fill(.ultraThinMaterial) }
+                    }
+                    .overlay(alignment: .top) { Divider() }
                 }
             }
             .frame(minWidth: 560, idealWidth: 640, minHeight: 480, maxHeight: 680)
@@ -372,24 +414,8 @@ struct MacArchiveView: View {
     private var fixedControls: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) { headerSummary; Spacer(minLength: 12); headerActions }
-                .padding(.horizontal, 16).padding(.top, 10)
+                .padding(.horizontal, 16).padding(.top, 12)
             filters
-            if finding == .copies {
-                exactBatchSelection.padding(.horizontal, 16).padding(.bottom, 8)
-            }
-            if finding == .verySimilar || finding == .review {
-                similarBatchSelection.padding(.horizontal, 16).padding(.bottom, 8)
-            }
-            if let message = archive.filterScopeMessage {
-                HStack(alignment: .top) {
-                    Text(message).font(.caption).foregroundStyle(KeptoraDesign.secondaryInk)
-                    Button { archive.filterScopeMessage = nil } label: { Image(systemName: "xmark.circle").frame(width: 32, height: 32) }.help("Dismiss").accessibilityLabel("Dismiss")
-                }.padding(.horizontal, 16).padding(.bottom, 6)
-            }
-            if let message = archive.analysisCacheMessage { Text(message).font(.caption).foregroundStyle(KeptoraDesign.warning).padding(.horizontal, 16).padding(.bottom, 6) }
-            if archive.coverage.contains(where: { $0.error != nil }) || !archive.connectionErrors.isEmpty {
-                Button("Some sources have limited access. Manage Sources") { showAccessGuide = true }.font(.caption).padding(.bottom, 12)
-            }
         }
         .background {
             if reduceTransparency {
@@ -400,7 +426,7 @@ struct MacArchiveView: View {
         }
     }
     private func restorePosition(_ proxy: ScrollViewProxy) {
-        guard !restoredPosition, !archive.loading, !archive.assets.isEmpty else { return }
+        guard !restoredPosition, !archive.loading, !archive.isGalleryUpdating, archive.hasGalleryProjection, !archive.assets.isEmpty else { return }
         if let id = archive.scrollAnchorID, visible.contains(where: { $0.id == id }) { proxy.scrollTo(id, anchor: .center) }
         keyboardFocus = archive.focusedAssetID; restoredPosition = true
     }
@@ -451,6 +477,7 @@ struct MacArchiveView: View {
                         if archive.skippedCloudItems > 0 { Button("Include Cloud Originals") { cloudScan = true } }
                     }.padding(.horizontal, 20)
                 }
+                resultsPanel
                 VStack(spacing: 0) {
                     Text("Click a photo to select or deselect it.").font(.caption).foregroundStyle(KeptoraDesign.secondaryInk).padding(.top, 12)
                     if archive.isGalleryUpdating {
@@ -491,9 +518,47 @@ struct MacArchiveView: View {
             }
         }.frame(maxWidth: .infinity)
     }
+    /// Scan results, batch selection and notices. They scroll with the gallery instead of
+    /// growing the fixed header.
+    @ViewBuilder private var resultsPanel: some View {
+        let showsResults = !archive.analyzing && !archive.analysisPaused && archive.sessionProgress.isComplete
+        let limitedSources = archive.coverage.contains(where: { $0.error != nil }) || !archive.connectionErrors.isEmpty
+        VStack(alignment: .leading, spacing: 10) {
+            if showsResults {
+                scanResults
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .keptoraGlass(cornerRadius: 16, tint: KeptoraDesign.accent)
+            }
+            if finding == .copies { exactBatchSelection }
+            if finding == .verySimilar || finding == .review { similarBatchSelection }
+            if let message = archive.filterScopeMessage {
+                HStack(alignment: .top) {
+                    Text(message).font(.caption).foregroundStyle(KeptoraDesign.secondaryInk)
+                    Spacer(minLength: 8)
+                    Button { archive.filterScopeMessage = nil } label: { Image(systemName: "xmark.circle").frame(width: 32, height: 32) }
+                        .buttonStyle(.borderless).help("Dismiss").accessibilityLabel("Dismiss")
+                }
+            }
+            if let message = archive.analysisCacheMessage {
+                Label(message, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(KeptoraDesign.warning)
+            }
+            if limitedSources {
+                Button { showAccessGuide = true } label: {
+                    Label("Some sources have limited access. Manage Sources", systemImage: "exclamationmark.triangle")
+                }
+                .buttonStyle(.link).font(.caption)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .disabled(archive.busy)
+    }
     private var headerSummary: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Photo Library").font(.title2.bold())
+            // The Screenshots route has no segment or chip of its own; name it in the title.
+            Text(archive.galleryContext.isScreenshotsOnly ? LocalizedStringKey("Screenshots") : LocalizedStringKey("Photo Library")).font(.title2.bold())
             Text(archive.sourceSelectionState == .all ? LocalizedStringKey("All Connected Sources") : LocalizedStringKey("Selected Sources")).foregroundStyle(KeptoraDesign.secondaryInk)
         }
     }
@@ -545,7 +610,7 @@ struct MacArchiveView: View {
     }
     private var reviewSelectionButton: some View {
         Button { showPlan = true } label: { Text(L10n.format("Review Selection (%lld)", archive.selection.count)).frame(minHeight: 32) }
-            .buttonStyle(.borderedProminent).disabled(archive.selection.isEmpty).accessibilityIdentifier("mac.archive.reviewSelection")
+            .buttonStyle(.borderedProminent).tint(KeptoraDesign.accentFill).disabled(archive.selection.isEmpty).accessibilityIdentifier("mac.archive.reviewSelection")
     }
     private var exactBatchSelection: some View {
         let scope = Set(visible.map(\.id))
@@ -554,10 +619,16 @@ struct MacArchiveView: View {
         return Group {
             if !candidates.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Button { archive.selectExactSuggestions(visibleIDs: scope) } label: {
-                        if remaining == 0 { Text("Extra Copies Selected") }
-                        else { Text(L10n.format("Select Extra Copies (%lld)", remaining)) }
-                    }.disabled(remaining == 0).accessibilityIdentifier("mac.archive.selectExtraCopies")
+                    // A disabled button read as "unavailable" and was barely legible; show the finished state instead.
+                    if remaining == 0 {
+                        Label("Extra Copies Selected", systemImage: "checkmark.circle.fill")
+                            .font(.callout.weight(.semibold)).foregroundStyle(KeptoraDesign.success)
+                            .frame(minHeight: 28).accessibilityIdentifier("mac.archive.extraCopiesSelected")
+                    } else {
+                        Button { archive.selectExactSuggestions(visibleIDs: scope) } label: {
+                            Text(L10n.format("Select Extra Copies (%lld)", remaining))
+                        }.accessibilityIdentifier("mac.archive.selectExtraCopies")
+                    }
                     Text("Items suggested to keep and protected items stay unselected.").font(.caption).foregroundStyle(KeptoraDesign.secondaryInk)
                 }.padding(.bottom, 8)
             }
@@ -570,10 +641,15 @@ struct MacArchiveView: View {
         return Group {
             if !candidates.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Button { archive.selectSimilarSuggestions(visibleIDs: scope) } label: {
-                        if remaining == 0 { Text("Similar Photos Selected") }
-                        else { Text(L10n.format("Select Similar Photos (%lld)", remaining)) }
-                    }.disabled(remaining == 0).accessibilityIdentifier("mac.archive.selectSimilarPhotos")
+                    if remaining == 0 {
+                        Label("Similar Photos Selected", systemImage: "checkmark.circle.fill")
+                            .font(.callout.weight(.semibold)).foregroundStyle(KeptoraDesign.success)
+                            .frame(minHeight: 28).accessibilityIdentifier("mac.archive.similarPhotosSelected")
+                    } else {
+                        Button { archive.selectSimilarSuggestions(visibleIDs: scope) } label: {
+                            Text(L10n.format("Select Similar Photos (%lld)", remaining))
+                        }.accessibilityIdentifier("mac.archive.selectSimilarPhotos")
+                    }
                     Text("Items suggested to keep and protected items stay unselected.").font(.caption).foregroundStyle(KeptoraDesign.secondaryInk)
                 }.padding(.bottom, 8)
             }
@@ -682,53 +758,13 @@ struct MacArchiveView: View {
                             .monospacedDigit()
                     }
                 }
-                HStack(spacing: 6) {
-                    if let date = item.captureDateDescription {
-                        Text(date).font(.caption2).foregroundStyle(KeptoraDesign.secondaryInk).lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                    if let value = archive.qualityAssessments[item.id]?.findings.first {
-                        Label(LocalizedStringKey(value.titleKey), systemImage: value.symbol)
-                            .font(.caption2).foregroundStyle(KeptoraDesign.secondaryInk).lineLimit(1)
-                    }
+                if let date = item.captureDateDescription {
+                    Text(date).font(.caption2).foregroundStyle(KeptoraDesign.secondaryInk).lineLimit(1)
                 }
                 if let issue = archive.gallery.issuesByAsset[item.id] {
                     Label(LocalizedStringKey(issue.reason.titleKey), systemImage: "exclamationmark.triangle")
                         .font(.caption2).foregroundStyle(KeptoraDesign.warning).lineLimit(1)
                 }
-                if !groups.isEmpty {
-                    Text(groups.map { L10n.tr(String.LocalizationValue($0.titleKey)) }.joined(separator: " · "))
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(KeptoraDesign.secondaryInk)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: 6) {
-                    if !groups.isEmpty && !kept {
-                        Button("Keep This") { archive.keep(item, in: groups) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(archive.analyzing)
-                            .accessibilityIdentifier("mac.archive.keep.\(item.id)")
-                    } else if kept {
-                        Text(LocalizedStringKey("Suggested Keep"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(KeptoraDesign.accent)
-                    }
-                    Spacer(minLength: 0)
-                    if let firstGroup = groups.first, firstGroup.assets.count > 1 {
-                        Button {
-                            comparingGroup = firstGroup
-                        } label: {
-                            Image(systemName: "square.split.2x1")
-                        }
-                        .buttonStyle(.borderless)
-                        .help("Compare Group")
-                        .accessibilityLabel("Compare Group")
-                        .accessibilityIdentifier("mac.archive.compare.\(item.id)")
-                    }
-                }
-                .frame(minHeight: 24)
             }
         }
         .padding(10)
@@ -748,6 +784,15 @@ struct MacArchiveView: View {
                                 if archive.decisions.protectedIDs.contains(item.id) { Button("Unprotect and Select") { archive.unprotectAndSelect(item) } }
                                 else { Button(selected ? "Deselect" : "Select") { archive.toggleSelection(item) } }
                                 Button("Preview") { inspected = item }
+                                if let firstGroup = groups.first, firstGroup.assets.count > 1 {
+                                    Button("Compare Group") { comparingGroup = firstGroup }
+                                        .accessibilityIdentifier("mac.archive.compare.\(item.id)")
+                                }
+                                if !groups.isEmpty && !kept {
+                                    Button("Keep This") { archive.keep(item, in: groups) }
+                                        .disabled(archive.analyzing)
+                                        .accessibilityIdentifier("mac.archive.keep.\(item.id)")
+                                }
                                 Button(archive.decisions.protectedIDs.contains(item.id) ? "Unprotect Photo" : "Protect Photo") { archive.toggleProtection(item) }
                                 if archive.gallery.issuesByAsset[item.id] != nil {
                                     Button("Check Source Access") { showAccessGuide = true }
@@ -760,7 +805,7 @@ struct MacArchiveView: View {
         GlassEffectContainer(spacing: 8) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
-                    TextField("Search photos, trips, albums, dates...", text: contextBinding(\.search)).textFieldStyle(.roundedBorder).focused($searchFocused).frame(minWidth: 120).accessibilityIdentifier("mac.gallery.search")
+                    TextField("Search photos, trips, albums, dates...", text: contextBinding(\.search, deferred: false)).textFieldStyle(.roundedBorder).focused($searchFocused).frame(minWidth: 120).accessibilityIdentifier("mac.gallery.search")
                     Menu("Filters") {
                         Picker("Media type", selection: contextBinding(\.media)) { Text("All").tag(0); Text("Photos").tag(1); Text("Videos").tag(2) }
                         Picker("Album", selection: contextBinding(\.albumID)) { Text("All Albums").tag(""); ForEach(archive.albums) { Text($0.title).tag($0.id) } }
@@ -809,8 +854,6 @@ struct MacArchiveView: View {
                 else if archive.analyzing {
                     ProgressView(value: Double(archive.analysisProcessed), total: Double(max(archive.analysisTotal, 1)))
                     Text("Scanning your photos. You can select ready results.").font(.caption).foregroundStyle(KeptoraDesign.secondaryInk)
-                } else if archive.sessionProgress.isComplete {
-                    scanResults
                 }
             }
             .padding(.horizontal, 14)
@@ -851,26 +894,14 @@ struct MacArchiveView: View {
         let similarBytes = similar.reduce(Int64(0)) { $0 + ($1.byteCount ?? 0) }
         let allCandidates = archive.suggestedCandidates(visibleIDs: scope)
         let remaining = allCandidates.filter { !archive.selection.contains($0.id) }.count
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                Label("Scan complete. Choose what to keep.", systemImage: "checkmark.circle").font(.caption).foregroundStyle(KeptoraDesign.secondaryInk)
-                if !extraCopies.isEmpty {
-                    Button { finding = .copies } label: {
-                        Label(L10n.format("Extra copies: %lld · %@", extraCopies.count, ByteCountFormatter.string(fromByteCount: extraBytes, countStyle: .file)), systemImage: "square.on.square")
-                    }
-                    .buttonStyle(.link)
-                    .accessibilityIdentifier("mac.archive.results.copies")
-                }
-                if !similar.isEmpty {
-                    Button { finding = .verySimilar } label: {
-                        Label(L10n.format("Similar photos: %lld · %@", similar.count, ByteCountFormatter.string(fromByteCount: similarBytes, countStyle: .file)), systemImage: "photo.stack")
-                    }
-                    .buttonStyle(.link)
-                    .accessibilityIdentifier("mac.archive.results.similar")
-                }
-                if extraCopies.isEmpty && similar.isEmpty && archive.gallery.findingCounts[.copies] == 0 && archive.gallery.findingCounts[.verySimilar] == 0 {
-                    Text("No copies or similar photos found.").font(.caption).foregroundStyle(KeptoraDesign.secondaryInk)
-                }
+        return VStack(alignment: .leading, spacing: 10) {
+            Label("Scan complete. Choose what to keep.", systemImage: "checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(KeptoraDesign.success)
+            // Wraps instead of pushing the links out of a narrow window.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { resultLinks(extraCopies: extraCopies, extraBytes: extraBytes, similar: similar, similarBytes: similarBytes) }
+                VStack(alignment: .leading, spacing: 6) { resultLinks(extraCopies: extraCopies, extraBytes: extraBytes, similar: similar, similarBytes: similarBytes) }
             }
             if remaining > 0 {
                 Button {
@@ -879,6 +910,7 @@ struct MacArchiveView: View {
                     Label(L10n.format("Select All Suggestions (%lld)", remaining), systemImage: "checkmark.circle.fill")
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(KeptoraDesign.accentFill)
                 .disabled(archive.busy || archive.loading || archive.analyzing)
                 .accessibilityIdentifier("mac.archive.selectAllSuggestions")
             } else if !allCandidates.isEmpty {
@@ -888,11 +920,37 @@ struct MacArchiveView: View {
             }
         }
     }
+    @ViewBuilder private func resultLinks(extraCopies: [UniversalMediaAsset], extraBytes: Int64, similar: [UniversalMediaAsset], similarBytes: Int64) -> some View {
+        if !extraCopies.isEmpty {
+            let labelText = extraBytes > 0
+                ? L10n.format("Extra copies: %lld · %@", extraCopies.count, ByteCountFormatter.string(fromByteCount: extraBytes, countStyle: .file))
+                : L10n.format("Extra copies: %lld", extraCopies.count)
+            Button { finding = .copies } label: {
+                Label(labelText, systemImage: "square.on.square")
+            }
+            .buttonStyle(.link)
+            .accessibilityIdentifier("mac.archive.results.copies")
+        }
+        if !similar.isEmpty {
+            let labelText = similarBytes > 0
+                ? L10n.format("Similar photos: %lld · %@", similar.count, ByteCountFormatter.string(fromByteCount: similarBytes, countStyle: .file))
+                : L10n.format("Similar photos: %lld", similar.count)
+            Button { finding = .verySimilar } label: {
+                Label(labelText, systemImage: "photo.stack")
+            }
+            .buttonStyle(.link)
+            .accessibilityIdentifier("mac.archive.results.similar")
+        }
+        if extraCopies.isEmpty && similar.isEmpty && archive.gallery.findingCounts[.copies] == 0 && archive.gallery.findingCounts[.verySimilar] == 0 {
+            Text("No copies or similar photos found.").font(.caption).foregroundStyle(KeptoraDesign.secondaryInk)
+        }
+    }
     private func filterChip(_ title: String, id: String, remove: @escaping () -> Void) -> some View {
         Button(action: remove) {
             HStack { Text(title).multilineTextAlignment(.leading); Spacer(minLength: 4); Image(systemName: "xmark.circle.fill") }
-                .font(.caption.weight(.semibold)).padding(8).frame(minWidth: 32, minHeight: 32)
-                .glassEffect(.regular.tint(KeptoraDesign.accent).interactive(), in: .rect(cornerRadius: 8))
+                .font(.caption.weight(.semibold)).foregroundStyle(KeptoraDesign.accent).padding(8).frame(minWidth: 32, minHeight: 32)
+                .background(KeptoraDesign.elevated, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(KeptoraDesign.accent.opacity(0.60), lineWidth: 1).allowsHitTesting(false))
                 .contentShape(RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain).accessibilityLabel(Text(L10n.format("Remove Filter: %@", title)))
             .accessibilityIdentifier("mac.archive.filter.remove." + id)
@@ -1097,7 +1155,11 @@ struct MacManualHistoryView: View {
                 .padding(16)
                 .keptoraGlass(cornerRadius: 16, tint: entry.isPhotos ? KeptoraDesign.coral : KeptoraDesign.cyan)
             }
-        }.controlSize(.large).padding(20).task { await archive.verifyRecoveryCatalogue() }
+        }.controlSize(.large).padding(20)
+        // Without entries the column was only as wide as its text: it sat centered and the toolbar's
+        // scroll-edge backdrop showed as a lighter strip above it.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task { await archive.verifyRecoveryCatalogue() }
     }
     private func historyDetails(_ entry: MacRecoveryEntry) -> some View {
         VStack(alignment: .leading, spacing: 6) {

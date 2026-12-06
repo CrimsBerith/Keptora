@@ -55,7 +55,10 @@ public enum LibraryRevisionValidator {
                           current.physicalIdentity == reviewed.physicalIdentity,
                           current.changeToken == reviewed.changeToken else { throw UnifiedLibraryError.selectionChanged }
                 }
-                let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                var uncachedURL = url
+                uncachedURL.removeCachedResourceValue(forKey: .fileSizeKey)
+                uncachedURL.removeCachedResourceValue(forKey: .contentModificationDateKey)
+                let values = try uncachedURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
                 if let date = asset.modificationDate, values.contentModificationDate != date { throw UnifiedLibraryError.selectionChanged }
                 if let size = asset.byteCount, values.fileSize.map(Int64.init) != size { throw UnifiedLibraryError.selectionChanged }
             case .photoLibrary:

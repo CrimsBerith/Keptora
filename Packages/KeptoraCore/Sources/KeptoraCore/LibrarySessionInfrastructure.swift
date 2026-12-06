@@ -69,7 +69,9 @@ public struct LibraryConfiguration: Codable, Hashable, Sendable {
             if a != b { return a > b }
             switch keeper {
             case .oldest, .newest:
-                let l = lhs.creationDate ?? lhs.modificationDate ?? .distantPast, r = rhs.creationDate ?? rhs.modificationDate ?? .distantPast
+                let fallback: Date = keeper == .oldest ? .distantFuture : .distantPast
+                let l = lhs.creationDate ?? lhs.modificationDate ?? fallback
+                let r = rhs.creationDate ?? rhs.modificationDate ?? fallback
                 if l != r { return keeper == .oldest ? l < r : l > r }
             case .largest:
                 if lhs.byteCount != rhs.byteCount { return (lhs.byteCount ?? 0) > (rhs.byteCount ?? 0) }
