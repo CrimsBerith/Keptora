@@ -212,35 +212,46 @@ public actor VisualSimilarityAnalyzer {
         return Self.groups(clusters, qualityByAssetID: qualityByAssetID)
     }
 
+    /// Keeper order inside a similar group. The quality score comes from a small preview, so it
+    /// cannot tell a full-size original from a downscaled or re-compressed copy; a resave can even
+    /// score slightly higher. Resolution therefore wins whenever it differs clearly, unless the
+    /// larger item has a visible problem (blur, very dark, very bright) that the smaller one lacks.
+    static func prefersAsSimilarKeeper(_ lhs: UniversalMediaAsset, _ rhs: UniversalMediaAsset,
+                                       quality: [String: VisualQualityReport]) -> Bool {
+        let lhsScore = UniversalKeeperPolicy.qualityScore(for: lhs)
+        let rhsScore = UniversalKeeperPolicy.qualityScore(for: rhs)
+        if lhsScore != rhsScore { return lhsScore > rhsScore }
+
+        let lhsFlagged = !(quality[lhs.id]?.assessment?.findings.filter { $0 != .lowResolution }.isEmpty ?? true)
+        let rhsFlagged = !(quality[rhs.id]?.assessment?.findings.filter { $0 != .lowResolution }.isEmpty ?? true)
+        if lhsFlagged != rhsFlagged { return !lhsFlagged }
+
+        let lhsPixels = Int64(max(0, lhs.pixelWidth)) * Int64(max(0, lhs.pixelHeight))
+        let rhsPixels = Int64(max(0, rhs.pixelWidth)) * Int64(max(0, rhs.pixelHeight))
+        // Tiers 1.5× apart keep the comparison transitive: a clear size gap decides, near sizes
+        // fall through to measured quality.
+        let lhsTier = resolutionTier(lhsPixels), rhsTier = resolutionTier(rhsPixels)
+        if lhsTier != rhsTier { return lhsTier > rhsTier }
+
+        let lhsReport = quality[lhs.id]?.compositeScore ?? 0
+        let rhsReport = quality[rhs.id]?.compositeScore ?? 0
+        let lhsBucket = lhsReport.isFinite ? Int((lhsReport / 2.0).rounded()) : Int.min
+        let rhsBucket = rhsReport.isFinite ? Int((rhsReport / 2.0).rounded()) : Int.min
+        if lhsBucket != rhsBucket { return lhsBucket > rhsBucket }
+
+        // Remaining ties follow the shared keeper policy (pixels, bytes, duration, date, name).
+        return UniversalKeeperPolicy.prefersAsKeeper(lhs, rhs)
+    }
+
+    static func resolutionTier(_ pixels: Int64) -> Int {
+        guard pixels > 0 else { return 0 }
+        return 1 + Int((log(Double(pixels)) / log(1.5)).rounded(.down))
+    }
+
     private static func groups(_ clusters: [Cluster], qualityByAssetID: [String: VisualQualityReport]) -> [UniversalSimilarityGroup] {
         return clusters.compactMap { cluster in
             guard cluster.members.count > 1 else { return nil }
-            let sortedMembers = cluster.members.sorted { lhs, rhs in
-                let lhsScore = UniversalKeeperPolicy.qualityScore(for: lhs)
-                let rhsScore = UniversalKeeperPolicy.qualityScore(for: rhs)
-                if lhsScore != rhsScore { return lhsScore > rhsScore }
-                
-                let lhsReport = qualityByAssetID[lhs.id]?.compositeScore ?? 0
-                let rhsReport = qualityByAssetID[rhs.id]?.compositeScore ?? 0
-                let lhsBucket = lhsReport.isFinite ? Int((lhsReport / 2.0).rounded()) : Int.min
-                let rhsBucket = rhsReport.isFinite ? Int((rhsReport / 2.0).rounded()) : Int.min
-                if lhsBucket != rhsBucket {
-                    return lhsBucket > rhsBucket
-                }
-                
-                let lhsPixels = Int64(max(0, lhs.pixelWidth)) * Int64(max(0, lhs.pixelHeight))
-                let rhsPixels = Int64(max(0, rhs.pixelWidth)) * Int64(max(0, rhs.pixelHeight))
-                if lhsPixels != rhsPixels { return lhsPixels > rhsPixels }
-                
-                let lhsBytes = lhs.byteCount ?? 0
-                let rhsBytes = rhs.byteCount ?? 0
-                if lhsBytes != rhsBytes { return lhsBytes > rhsBytes }
-                
-                let lhsDate = lhs.creationDate ?? lhs.modificationDate ?? .distantFuture
-                let rhsDate = rhs.creationDate ?? rhs.modificationDate ?? .distantFuture
-                if lhsDate != rhsDate { return lhsDate < rhsDate }
-                return lhs.id < rhs.id
-            }
+            let sortedMembers = cluster.members.sorted { prefersAsSimilarKeeper($0, $1, quality: qualityByAssetID) }
             return UniversalSimilarityGroup(
                 id: "similar:" + StableDigest.fnv1a64(sortedMembers.map(\.id).sorted().joined(separator: "|")),
                 assets: sortedMembers,

@@ -104,6 +104,9 @@ public actor LibraryCheckpointArchive {
 
 public actor UniversalExactScanner {
     public private(set) var metrics = AnalysisWorkMetrics()
+    /// Originals hashed at the same time. Enough to overlap I/O and SHA-256 without flooding
+    /// Photos or iCloud with downloads.
+    static let hashConcurrency = 4
     public init() {}
 
     public func scan(
@@ -230,6 +233,13 @@ public actor UniversalExactScanner {
             }
         }
 
+        func complete(_ asset: UniversalMediaAsset, as fingerprintedAsset: UniversalMediaAsset, _ fingerprint: UniversalExactFingerprint) {
+            add(fingerprint, fingerprintedAsset)
+            completedEntries.append(.init(sourceAsset: asset, fingerprintedAsset: fingerprintedAsset, fingerprint: fingerprint))
+            pendingEntriesCount += 1
+            emitCheckpointIfNeeded()
+        }
+
         func recordSingleton(_ asset: UniversalMediaAsset) {
             let sig = assetSignatures[asset.id] ?? ""
             let parsedSize = sig.hasPrefix("s:") ? Int64(sig.dropFirst(2)) : nil
@@ -242,31 +252,21 @@ public actor UniversalExactScanner {
                 byteCount: resolvedByteCount > 0 ? resolvedByteCount : nil,
                 requiresNetwork: asset.requiresNetwork
             )
-            add(fingerprint, fingerprintedAsset)
-            completedEntries.append(.init(sourceAsset: asset, fingerprintedAsset: fingerprintedAsset, fingerprint: fingerprint))
-            pendingEntriesCount += 1
-            emitCheckpointIfNeeded()
+            complete(asset, as: fingerprintedAsset, fingerprint)
         }
 
         // Candidate duplicate: two or more assets share the exact signature. Full SHA-256 fingerprint required.
-        func hashCandidate(_ asset: UniversalMediaAsset) async throws {
+        // Reading runs in child tasks; recording the result stays here, one result at a time.
+        func recordHash(_ asset: UniversalMediaAsset, _ result: Result<UniversalExactFingerprint, Error>) async throws {
             do {
-                metrics.hashedOriginals += 1
-                let fingerprint = try await adapter.exactFingerprint(
-                    for: asset,
-                    allowNetwork: allowNetwork,
-                    progress: { _ in }
-                )
+                let fingerprint = try result.get()
                 let fingerprintedAsset = asset.with(
                     byteCount: fingerprint.byteCount,
                     requiresNetwork: false
                 )
-                add(fingerprint, fingerprintedAsset)
-                completedEntries.append(.init(sourceAsset: asset, fingerprintedAsset: fingerprintedAsset, fingerprint: fingerprint))
                 await MediaFingerprintDiskCache.shared.store(asset: asset, algorithm: MediaAnalysisVersion.exact,
                     entry: .init(assetID: asset.id, digest: fingerprint.digest, byteCount: fingerprint.byteCount, fingerprintAlgorithm: fingerprint.algorithm))
-                pendingEntriesCount += 1
-                emitCheckpointIfNeeded()
+                complete(asset, as: fingerprintedAsset, fingerprint)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -276,87 +276,101 @@ public actor UniversalExactScanner {
             }
         }
 
-        // Phase 2: Processing and hashing candidate assets.
-        for (index, asset) in assets.enumerated() {
-            try await control?.waitIfPaused()
-            try Task.checkCancellation()
-            if index % 16 == 0 { await Task.yield() }
-            let now = Date()
-            if index == 0 || index == assets.count - 1 || now.timeIntervalSince(lastProgressEmission) >= 0.35 {
-                lastProgressEmission = now
-                progress(index, assets.count, asset.displayName)
-            }
+        // Phase 2: Processing and hashing candidate assets. Several originals are read at once so
+        // storage and the CPU stay busy; results are recorded in completion order.
+        try await withThrowingTaskGroup(of: (asset: UniversalMediaAsset, result: Result<UniversalExactFingerprint, Error>).self) { hashing in
+            var inFlight = 0
+            for (index, asset) in assets.enumerated() {
+                try await control?.waitIfPaused()
+                try Task.checkCancellation()
+                if index % 16 == 0 { await Task.yield() }
+                let now = Date()
+                if index == 0 || index == assets.count - 1 || now.timeIntervalSince(lastProgressEmission) >= 0.35 {
+                    lastProgressEmission = now
+                    progress(index, assets.count, asset.displayName)
+                }
 
-            let sig = assetSignatures[asset.id] ?? "unknown"
-            let dimSig = assetDimSignatures[asset.id] ?? ""
-            let hasUnknownDim = asset.pixelWidth == 0 || asset.pixelHeight == 0
-            let hasKindWithUnknownDims = unknownDimensionKinds.contains(asset.mediaKind) && (kindCounts[asset.mediaKind] ?? 0) > 1
+                let sig = assetSignatures[asset.id] ?? "unknown"
+                let dimSig = assetDimSignatures[asset.id] ?? ""
+                let hasUnknownDim = asset.pixelWidth == 0 || asset.pixelHeight == 0
+                let hasKindWithUnknownDims = unknownDimensionKinds.contains(asset.mediaKind) && (kindCounts[asset.mediaKind] ?? 0) > 1
 
-            let isCandidate: Bool
-            if fingerprintAllAssets {
-                isCandidate = true
-            } else if sig.hasPrefix("zero:") {
-                isCandidate = false
-            } else if sig.hasPrefix("s:") {
-                let sizeCount = signatureCounts[sig] ?? 0
-                if sizeCount > 1 {
+                let isCandidate: Bool
+                if fingerprintAllAssets {
                     isCandidate = true
-                } else if dimHasUnknownByteCount.contains(dimSig) {
+                } else if sig.hasPrefix("zero:") {
+                    isCandidate = false
+                } else if sig.hasPrefix("s:") {
+                    let sizeCount = signatureCounts[sig] ?? 0
+                    if sizeCount > 1 {
+                        isCandidate = true
+                    } else if dimHasUnknownByteCount.contains(dimSig) {
+                        if let ch = coarseHashes[asset.id], ch != 0, ch != UInt64.max {
+                            isCandidate = (coarseCounts[ch] ?? 0) > 1
+                        } else {
+                            isCandidate = true
+                        }
+                    } else {
+                        isCandidate = hasUnknownDim && !dimHasUnknownByteCount.isEmpty
+                    }
+                } else {
                     if let ch = coarseHashes[asset.id], ch != 0, ch != UInt64.max {
                         isCandidate = (coarseCounts[ch] ?? 0) > 1
                     } else {
-                        isCandidate = true
+                        isCandidate = (dimCounts[dimSig] ?? 0) > 1 || hasKindWithUnknownDims
                     }
-                } else {
-                    isCandidate = hasUnknownDim && !dimHasUnknownByteCount.isEmpty
                 }
-            } else {
-                if let ch = coarseHashes[asset.id], ch != 0, ch != UInt64.max {
-                    isCandidate = (coarseCounts[ch] ?? 0) > 1
-                } else {
-                    isCandidate = (dimCounts[dimSig] ?? 0) > 1 || hasKindWithUnknownDims
-                }
-            }
 
-            // Replay from prior checkpoint if valid and revision matches
-            if let prior = resumableEntries[asset.id], Self.sameRevision(asset, prior.sourceAsset) {
-                // Singletons can keep their unique fingerprint; candidates require real SHA256 (not "unique:")
-                if !isCandidate || !prior.fingerprint.digest.hasPrefix("unique:") {
-                    add(prior.fingerprint, prior.fingerprintedAsset)
+                // Replay from prior checkpoint if valid and revision matches
+                if let prior = resumableEntries[asset.id], Self.sameRevision(asset, prior.sourceAsset) {
+                    // Singletons can keep their unique fingerprint; candidates require real SHA256 (not "unique:")
+                    if !isCandidate || !prior.fingerprint.digest.hasPrefix("unique:") {
+                        add(prior.fingerprint, prior.fingerprintedAsset)
+                        metrics.cacheHits += 1
+                        completedEntries.append(prior)
+                        continue
+                    }
+                }
+
+                let cachedEntry: MediaFingerprintDiskCache.CacheEntry?
+                if let inMemory = phase1Cached[asset.id] {
+                    cachedEntry = inMemory
+                } else {
+                    cachedEntry = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.exact)
+                }
+                if let cached = cachedEntry, !cached.digest.hasPrefix("unique:") {
                     metrics.cacheHits += 1
-                    completedEntries.append(prior)
+                    let fingerprint = UniversalExactFingerprint(
+                        algorithm: cached.fingerprintAlgorithm ?? "sha256-v1",
+                        digest: cached.digest,
+                        byteCount: cached.byteCount
+                    )
+                    let updated = asset.with(byteCount: cached.byteCount, requiresNetwork: false)
+                    complete(asset, as: updated, fingerprint)
                     continue
                 }
-            }
 
-            let cachedEntry: MediaFingerprintDiskCache.CacheEntry?
-            if let inMemory = phase1Cached[asset.id] {
-                cachedEntry = inMemory
-            } else {
-                cachedEntry = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.exact)
-            }
-            if let cached = cachedEntry, !cached.digest.hasPrefix("unique:") {
-                metrics.cacheHits += 1
-                let fingerprint = UniversalExactFingerprint(
-                    algorithm: cached.fingerprintAlgorithm ?? "sha256-v1",
-                    digest: cached.digest,
-                    byteCount: cached.byteCount
-                )
-                let updated = asset.with(byteCount: cached.byteCount, requiresNetwork: false)
-                add(fingerprint, updated)
-                completedEntries.append(.init(sourceAsset: asset, fingerprintedAsset: updated, fingerprint: fingerprint))
-                pendingEntriesCount += 1
-                emitCheckpointIfNeeded()
-                continue
-            }
+                // Singleton fast-path: prune hashing
+                if !isCandidate {
+                    recordSingleton(asset)
+                    continue
+                }
 
-            // Singleton fast-path: prune hashing
-            if !isCandidate {
-                recordSingleton(asset)
-                continue
+                if inFlight >= Self.hashConcurrency, let done = try await hashing.next() {
+                    inFlight -= 1
+                    try await recordHash(done.asset, done.result)
+                }
+                metrics.hashedOriginals += 1
+                hashing.addTask {
+                    do {
+                        return (asset, .success(try await adapter.exactFingerprint(for: asset, allowNetwork: allowNetwork, progress: { _ in })))
+                    } catch {
+                        return (asset, .failure(error))
+                    }
+                }
+                inFlight += 1
             }
-
-            try await hashCandidate(asset)
+            while let done = try await hashing.next() { try await recordHash(done.asset, done.result) }
         }
 
         emitCheckpointIfNeeded(force: true)

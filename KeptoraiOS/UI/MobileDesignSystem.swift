@@ -53,6 +53,8 @@ enum MobileKeptoraDesign {
     static let mint     = adaptive(light: (0.00, 0.42, 0.28), dark: (0.30, 0.85, 0.62))
     static let mintFill = Color(red: 0.05, green: 0.50, blue: 0.35)
     static let success  = mint
+    /// Favorite hearts sit on dark scrims in both color schemes, so they use the fixed fill.
+    static let favorite = coralFill
     static let amber    = adaptive(light: (0.56, 0.30, 0.00), dark: (1.00, 0.72, 0.30))
     static let warning  = amber
     static let danger   = adaptive(light: (0.70, 0.06, 0.12), dark: (1.00, 0.58, 0.58))

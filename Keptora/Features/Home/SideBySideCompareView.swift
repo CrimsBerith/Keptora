@@ -189,12 +189,13 @@ struct SideBySideCompareView: View {
                     .background((isLeft ? KeptoraDesign.accent : KeptoraDesign.violet).opacity(0.12), in: Capsule())
 
                 if asset.id == currentKeeperID {
-                    Label("Keeper", systemImage: "star.fill")
+                    // Same mint + bookmark the gallery uses for the kept item.
+                    Label("Keeper", systemImage: "bookmark.fill")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(KeptoraDesign.warning)
+                        .foregroundStyle(KeptoraDesign.mint)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(KeptoraDesign.warning.opacity(0.15), in: Capsule())
+                        .background(KeptoraDesign.mint.opacity(0.15), in: Capsule())
                 }
                 Spacer()
                 if archive.selection.contains(asset.id) {
@@ -251,10 +252,10 @@ struct SideBySideCompareView: View {
                 Button {
                     archive.keep(asset, in: group)
                 } label: {
-                    Label("Keep This", systemImage: "star")
+                    Label("Keep This", systemImage: "bookmark")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(KeptoraDesign.accentFill)
+                .tint(KeptoraDesign.mintFill)
 
                 Button {
                     archive.toggleSelection(asset)

@@ -16,11 +16,16 @@ enum KeptoraDesign {
     static let violet   = adaptive(light: (0.44, 0.14, 0.80), dark: (0.78, 0.55, 1.00))
     static let violetFill = Color(red: 0.58, green: 0.25, blue: 0.94)
     static let cyan     = adaptive(light: (0.00, 0.38, 0.56), dark: (0.36, 0.84, 0.98))
-    static let cyanFill = Color(red: 0.08, green: 0.67, blue: 0.88)
+    static let cyanFill = Color(red: 0.02, green: 0.49, blue: 0.67)
     static let coral    = adaptive(light: (0.69, 0.09, 0.20), dark: (1.00, 0.56, 0.64))
-    static let success  = adaptive(light: (0.00, 0.42, 0.28), dark: (0.30, 0.85, 0.62))
+    static let coralFill = Color(red: 0.83, green: 0.24, blue: 0.34)
+    static let mint     = adaptive(light: (0.00, 0.42, 0.28), dark: (0.30, 0.85, 0.62))
+    static let mintFill = Color(red: 0.05, green: 0.50, blue: 0.35)
+    static let success  = mint
+    /// Favorite hearts sit on dark scrims in both color schemes, so they use the fixed fill.
+    static let favorite = coralFill
     static let warning  = adaptive(light: (0.56, 0.30, 0.00), dark: (1.00, 0.72, 0.30))
-    static let danger   = adaptive(light: (0.70, 0.06, 0.12), dark: (1.00, 0.64, 0.64))
+    static let danger   = adaptive(light: (0.70, 0.06, 0.12), dark: (1.00, 0.58, 0.58))
     static let dangerFill = Color(red: 0.75, green: 0.08, blue: 0.14)
     static let secondaryInk = adaptive(light: (0.34, 0.34, 0.38), dark: (0.76, 0.76, 0.80))
 
