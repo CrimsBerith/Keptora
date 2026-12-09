@@ -1466,7 +1466,7 @@ struct MobileLibraryView: View {
                 isSwipeCleanPresented = true
             }
             if !groups.isEmpty && !kept {
-                Button("Keep This", systemImage: "star.fill") {
+                Button("Keep This", systemImage: "bookmark.fill") {
                     store.keep(asset, in: groups)
                 }
             }
@@ -1572,7 +1572,7 @@ struct MobileLibraryView: View {
 
                 if asset.isFavorite || asset.mediaKind == .video {
                     HStack(spacing: 3) {
-                        if asset.isFavorite { Image(systemName: "heart.fill").foregroundStyle(.pink) }
+                        if asset.isFavorite { Image(systemName: "heart.fill").foregroundStyle(MobileKeptoraDesign.favorite) }
                         if asset.mediaKind == .video { Label(asset.formattedDuration, systemImage: "play.fill") }
                     }
                     .font(.caption2.weight(.semibold))
@@ -2052,14 +2052,15 @@ struct MobileCleanupHubView: View {
                         .buttonStyle(MobilePrimaryButtonStyle(fillsWidth: true)).disabled(!store.canScanSelectedSources)
                 }
                 let collections = store.suggestionCollections
-                collection("Screenshots", icon: "viewfinder", items: collections.screenshots)
-                collection("Screen Recordings", icon: "record.circle", items: collections.screenRecordings)
-                collection("Videos by Size", icon: "video", items: collections.videosBySize)
-                if collections.hasUnsizedVideos { Text("Items with unknown size appear after measured items.").font(.footnote).foregroundStyle(MobileKeptoraDesign.secondaryInk) }
-                collection("Rapid Bursts", icon: "square.stack.3d.down.right.fill", items: collections.bursts, needsScan: true)
-                collection("Live Photos", icon: "livephoto", items: collections.livePhotos)
-                collection("Duplicates & Similar Photos", icon: "square.on.square", items: collections.duplicatesAndSimilar, needsScan: true)
-                collection("Worth Reviewing", icon: "camera.metering.center.weighted", items: collections.worthReviewing, needsScan: true)
+                // Copies first, then categories with results; empty ones sink to the end so the
+                // first card is always something to act on.
+                let categories = Self.categories(collections)
+                ForEach(categories.filter { !$0.items.isEmpty } + categories.filter { $0.items.isEmpty }, id: \.title) { category in
+                    collection(category.title, icon: category.icon, items: category.items, needsScan: category.needsScan)
+                    if category.title == "Videos by Size", collections.hasUnsizedVideos {
+                        Text("Items with unknown size appear after measured items.").font(.footnote).foregroundStyle(MobileKeptoraDesign.secondaryInk)
+                    }
+                }
                 if store.skippedSimilarityPreviews > 0 {
                     Text(L10n.plural("%lld previews could not be analyzed. Results cover only accessible items.", store.skippedSimilarityPreviews)).font(.footnote).foregroundStyle(MobileKeptoraDesign.secondaryInk)
                 }
@@ -2073,6 +2074,18 @@ struct MobileCleanupHubView: View {
             MobileAuroraBackground()
         }
         .navigationTitle("Suggestions")
+    }
+    private struct Category { let title: String; let icon: String; let items: [UniversalMediaAsset]; let needsScan: Bool }
+    private static func categories(_ c: MobileSuggestionCollections) -> [Category] {
+        [
+            .init(title: "Duplicates & Similar Photos", icon: "square.on.square", items: c.duplicatesAndSimilar, needsScan: true),
+            .init(title: "Worth Reviewing", icon: "camera.metering.center.weighted", items: c.worthReviewing, needsScan: true),
+            .init(title: "Rapid Bursts", icon: "square.stack.3d.down.right.fill", items: c.bursts, needsScan: true),
+            .init(title: "Screenshots", icon: "viewfinder", items: c.screenshots, needsScan: false),
+            .init(title: "Screen Recordings", icon: "record.circle", items: c.screenRecordings, needsScan: false),
+            .init(title: "Videos by Size", icon: "video", items: c.videosBySize, needsScan: false),
+            .init(title: "Live Photos", icon: "livephoto", items: c.livePhotos, needsScan: false)
+        ]
     }
     /// Scan-based categories stay empty until analysis runs; say so instead of showing a bare 0.
     private var hasAnalysisResults: Bool {

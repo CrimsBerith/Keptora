@@ -694,7 +694,7 @@ struct MacArchiveView: View {
                     if kept {
                         Image(systemName: "bookmark.fill")
                             .font(.caption2.weight(.semibold))
-                            .padding(4).foregroundStyle(.white).background(KeptoraDesign.accentFill, in: Circle())
+                            .padding(4).foregroundStyle(.white).background(KeptoraDesign.mintFill.opacity(0.90), in: Circle())
                     }
                     Spacer(minLength: 2)
                 }
@@ -703,7 +703,7 @@ struct MacArchiveView: View {
                     if item.isFavorite || item.mediaKind == .video {
                         HStack(spacing: 4) {
                             if item.isFavorite {
-                                Image(systemName: "heart.fill").font(.caption).foregroundStyle(.pink)
+                                Image(systemName: "heart.fill").font(.caption).foregroundStyle(KeptoraDesign.favorite)
                             }
                             if item.mediaKind == .video {
                                 Label(item.formattedDuration, systemImage: "play.fill")
@@ -774,7 +774,7 @@ struct MacArchiveView: View {
                 .fill(selected ? KeptoraDesign.accent.opacity(0.12) : KeptoraDesign.elevated)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(selected ? KeptoraDesign.accent : Color.white.opacity(0.08), lineWidth: selected ? 2 : 1)
+                        .strokeBorder(selected ? KeptoraDesign.accent : (kept ? KeptoraDesign.mint.opacity(0.55) : Color.white.opacity(0.08)), lineWidth: selected || kept ? 2 : 1)
                 )
         )
         .id(item.id)
