@@ -530,7 +530,8 @@ final class MobileKeptoraStore: ObservableObject {
     }
 
     var hasSelectedKeeper: Bool {
-        let exactSelection = selectedAssetIDs, videoSelection = selectedSimilarVideoAssetIDs
+        let exactSelection = selectedAssetIDs
+        let videoSelection = selectedSimilarVideoAssetIDs
         return exactGroups.contains { exactSelection.contains($0.keeperID) } || similarVideoGroups.contains { videoSelection.contains($0.keeperID) }
     }
 
@@ -847,7 +848,8 @@ final class MobileKeptoraStore: ObservableObject {
             UserDefaults.standard.removeObject(forKey: librarySelectionKey)
         }
         selectionSequence += 1
-        let sequence = selectionSequence, snapshot = librarySelection
+        let sequence = selectionSequence
+        let snapshot = librarySelection
         Task {
             try? await selectionIDsRepository?.save(sortedIDs, sequence: sequence)
             try? await selectionArchive.save(snapshot, sequence: sequence)
@@ -1021,7 +1023,9 @@ final class MobileKeptoraStore: ObservableObject {
                         Task { @MainActor in self?.photoLibraryDidChange() }
                     }
                 }
-            } catch is CancellationError { }
+            } catch is CancellationError {
+                // A newer catalogue load replaced this one; it reports its own result.
+            }
             catch { if catalogueGeneration == generation { catalogueError = error.localizedDescription } }
         }
         await catalogueTask?.value
@@ -1717,7 +1721,8 @@ final class MobileKeptoraStore: ObservableObject {
 
     private func clearScanCheckpoint() {
         checkpointSequence += 1
-        let ticket = checkpointSequence, url = scanCheckpointFileURL
+        let ticket = checkpointSequence
+        let url = scanCheckpointFileURL
         Task { await checkpointArchive.stop(url: url, ticket: ticket, preserve: false) }
         UserDefaults.standard.removeObject(forKey: scanCheckpointKey)
         hasScanCheckpoint = false
@@ -2086,7 +2091,7 @@ private final class MobilePhotoChangeObserver: NSObject, PHPhotoLibraryChangeObs
         PHPhotoLibrary.shared().register(self)
     }
     deinit { PHPhotoLibrary.shared().unregisterChangeObserver(self) }
-    func photoLibraryDidChange(_ changeInstance: PHChange) { onChange() }
+    func photoLibraryDidChange(_ _: PHChange) { onChange() }
 }
 
 /// Scan results for the selected sources, built once per change of analysis, decisions or scope.

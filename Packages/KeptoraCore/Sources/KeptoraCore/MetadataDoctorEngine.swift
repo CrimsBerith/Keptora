@@ -97,14 +97,13 @@ public enum MetadataDoctorEngine: Sendable {
             let range = NSRange(filename.startIndex..<filename.endIndex, in: filename)
             if let match = regex.firstMatch(in: filename, range: range) {
                 var comp = DateComponents()
-                if match.numberOfRanges >= 4 {
-                    if let r1 = Range(match.range(at: 1), in: filename),
-                       let r2 = Range(match.range(at: 2), in: filename),
-                       let r3 = Range(match.range(at: 3), in: filename) {
-                        comp.year = Int(filename[r1])
-                        comp.month = Int(filename[r2])
-                        comp.day = Int(filename[r3])
-                    }
+                if match.numberOfRanges >= 4,
+                   let r1 = Range(match.range(at: 1), in: filename),
+                   let r2 = Range(match.range(at: 2), in: filename),
+                   let r3 = Range(match.range(at: 3), in: filename) {
+                    comp.year = Int(filename[r1])
+                    comp.month = Int(filename[r2])
+                    comp.day = Int(filename[r3])
                 }
                 if match.numberOfRanges >= 7 {
                     if let r4 = Range(match.range(at: 4), in: filename),

@@ -50,7 +50,7 @@ public enum L10n {
         return String(format: template, locale: currentLocale, arguments: arguments)
     }
     #else
-    public static func tr(_ key: String, bundle: Bundle? = nil, comment: StaticString? = nil) -> String {
+    public static func tr(_ key: String, bundle: Bundle? = nil, comment _: StaticString? = nil) -> String {
         localizedBundle(in: bundle ?? .main).localizedString(forKey: key, value: key, table: nil)
     }
 

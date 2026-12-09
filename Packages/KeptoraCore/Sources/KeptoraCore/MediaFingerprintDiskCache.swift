@@ -465,7 +465,8 @@ public actor MediaFingerprintDiskCache {
     /// Entries loaded from disk and not yet read this session go first, oldest first.
     private func evictOldest() {
         guard entries.count > maxEntries || currentCost > maximumBytes else { return }
-        let entryTarget = maxEntries - maxEntries / 10, byteTarget = maximumBytes - maximumBytes / 10
+        let entryTarget = maxEntries - maxEntries / 10
+        let byteTarget = maximumBytes - maximumBytes / 10
         let sortedKeys = entries.sorted {
             let lhs = lastAccess[$0.key] ?? 0
             let rhs = lastAccess[$1.key] ?? 0

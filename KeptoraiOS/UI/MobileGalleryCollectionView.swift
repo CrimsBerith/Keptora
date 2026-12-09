@@ -102,7 +102,7 @@ struct MobileGalleryCollectionView: UIViewControllerRepresentable {
         return controller
     }
 
-    func updateUIViewController(_ controller: MobileGalleryViewController, context: Context) {
+    func updateUIViewController(_ _: MobileGalleryViewController, context: Context) {
         context.coordinator.update(with: self)
     }
 }
@@ -165,7 +165,7 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
         collectionView.refreshControl = refreshControl
 
         let assetRegistration = UICollectionView.CellRegistration<MobileGalleryAssetCell, Item> { [weak self] cell, _, item in
-            self?.configureAsset(cell, item: item, reloadImage: true)
+            self?.configureAsset(cell, item: item)
         }
         let rowRegistration = UICollectionView.CellRegistration<UICollectionViewCell, Item> { [weak self] cell, _, item in
             self?.configureRow(cell, item: item)
@@ -265,7 +265,7 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
             guard let item = dataSource.itemIdentifier(for: indexPath),
                   let cell = collectionView.cellForItem(at: indexPath) else { continue }
             if case .asset = item {
-                if let cell = cell as? MobileGalleryAssetCell { configureAsset(cell, item: item, reloadImage: false) }
+                if let cell = cell as? MobileGalleryAssetCell { configureAsset(cell, item: item) }
             } else if rowsDue {
                 configureRow(cell, item: item)
                 updatedHostedRow = true
@@ -309,7 +309,7 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
         )
     }
 
-    private func configureAsset(_ cell: MobileGalleryAssetCell, item: Item, reloadImage: Bool) {
+    private func configureAsset(_ cell: MobileGalleryAssetCell, item: Item) {
         guard let configuration, let entry = entries[item] else { return }
         let state = cellState(for: entry, context: configuration.cellContext)
         cell.apply(asset: entry.asset, state: state, loader: loader)
@@ -395,11 +395,11 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
         return entries[item]
     }
 
-    func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
+    func collectionView(_ _: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
         entry(at: indexPath) != nil && configuration?.cellContext.isCleaningUp == false
     }
 
-    func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+    func collectionView(_ _: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
         entry(at: indexPath) != nil && configuration?.cellContext.isCleaningUp == false
     }
 
@@ -409,7 +409,7 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
         configuration.actions.toggleSelection(entry.asset)
     }
 
-    func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
+    func collectionView(_ _: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point _: CGPoint) -> UIContextMenuConfiguration? {
         guard indexPaths.count == 1, let indexPath = indexPaths.first, let entry = entry(at: indexPath),
               let configuration, !configuration.cellContext.isCleaningUp else { return nil }
         let asset = entry.asset
@@ -462,7 +462,7 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
         return UIMenu(children: items)
     }
 
-    func collectionView(_ collectionView: UICollectionView, willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
+    func collectionView(_ _: UICollectionView, willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
                         animator: UIContextMenuInteractionCommitAnimating) {
         guard let id = configuration.identifier as? NSString, let entry = entryByAssetID[id as String],
               let actions = self.configuration?.actions else { return }
@@ -476,11 +476,11 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
         indexPaths.compactMap { entry(at: $0)?.asset }
     }
 
-    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+    func collectionView(_ _: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
         loader.startCaching(assets(at: indexPaths))
     }
 
-    func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+    func collectionView(_ _: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
         loader.stopCaching(assets(at: indexPaths))
     }
 }
@@ -526,7 +526,7 @@ final class MobileGalleryAssetCell: UICollectionViewCell {
         }
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    required init?(coder _: NSCoder) { fatalError("init(coder:) is not supported") }
 
     private static func badge(symbol: String, color: UIColor) -> UIView {
         let view = UIView()

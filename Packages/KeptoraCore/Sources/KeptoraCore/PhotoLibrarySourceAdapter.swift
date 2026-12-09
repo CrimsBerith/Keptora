@@ -154,7 +154,7 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
     }
 
     public func enumerateAssets() async throws -> [UniversalMediaAsset] {
-        try await enumerateAssets(batchSize: 100, control: nil, onBatch: { _ in })
+        try await enumerateAssets(batchSize: 100, control: nil, onBatch: { _ in /* not reported */ })
     }
     public func enumerateAssets(batchSize: Int, control: LibraryAnalysisControl?, onBatch: @escaping @Sendable ([UniversalMediaAsset]) async -> Void) async throws -> [UniversalMediaAsset] {
         let authorization = await authorizationStatus()
@@ -282,7 +282,8 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
                 throw UniversalScanError.resourceUnavailable(displayName)
             }
             let options = PHAssetResourceRequestOptions(); options.isNetworkAccessAllowed = allowNetwork
-            var family = SHA256(), bytes: Int64 = 0
+            var family = SHA256()
+            var bytes: Int64 = 0
             for resource in resources {
                 let accumulator = LockedPhotoHasher()
                 try await requestData(for: resource, options: options, displayName: displayName, allowNetwork: allowNetwork) { data in

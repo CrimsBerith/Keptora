@@ -21,8 +21,8 @@ public actor VisualSimilarityAnalyzer {
         maximumAssets: Int = .max,
         control: LibraryAnalysisControl? = nil,
         similarityEnabled: Bool = true,
-        groupsUpdate: @escaping @Sendable ([UniversalSimilarityGroup]) -> Void = { _ in },
-        findings: @escaping @Sendable ([String: QualityAssessment], [AnalysisIssue]) -> Void = { _, _ in },
+        groupsUpdate: @escaping @Sendable ([UniversalSimilarityGroup]) -> Void = { _ in /* not reported */ },
+        findings: @escaping @Sendable ([String: QualityAssessment], [AnalysisIssue]) -> Void = { _, _ in /* not reported */ },
         progress: @escaping @Sendable (_ processed: Int, _ total: Int) -> Void
     ) async throws -> [UniversalSimilarityGroup] {
         let candidates = Array(assets.lazy.filter { $0.mediaKind == .image }.prefix(maximumAssets))
@@ -73,7 +73,8 @@ public actor VisualSimilarityAnalyzer {
             }
                 continue
             }
-            let feature = value.feature, hash = value.hash
+            let feature = value.feature
+            let hash = value.hash
             descriptors[asset.id] = (feature, hash)
             if similarityEnabled { coarseHashes[asset.id] = hash }
             qualityByAssetID[asset.id] = VisualQualityReport(assetID: asset.id,
@@ -230,7 +231,8 @@ public actor VisualSimilarityAnalyzer {
         let rhsPixels = Int64(max(0, rhs.pixelWidth)) * Int64(max(0, rhs.pixelHeight))
         // Tiers 1.5× apart keep the comparison transitive: a clear size gap decides, near sizes
         // fall through to measured quality.
-        let lhsTier = resolutionTier(lhsPixels), rhsTier = resolutionTier(rhsPixels)
+        let lhsTier = resolutionTier(lhsPixels)
+        let rhsTier = resolutionTier(rhsPixels)
         if lhsTier != rhsTier { return lhsTier > rhsTier }
 
         let lhsReport = quality[lhs.id]?.compositeScore ?? 0
@@ -382,7 +384,8 @@ public actor VisualSimilarityAnalyzer {
     private func nearbyLocationKeys(_ location: MediaLocation?) -> [String] {
         guard let location, location.latitude.isFinite, location.longitude.isFinite,
               abs(location.latitude) <= 90, abs(location.longitude) <= 180 else { return [] }
-        let lat = Int(floor(location.latitude * 1_000)), lon = Int(floor(location.longitude * 1_000))
+        let lat = Int(floor(location.latitude * 1_000))
+        let lon = Int(floor(location.longitude * 1_000))
         var keys = ["\(lat):\(lon)"]
         for a in -1...1 { for b in -1...1 where a != 0 || b != 0 { keys.append("\(lat + a):\(lon + b)") } }
         return keys

@@ -74,7 +74,8 @@ public enum VisualQualityEngine: Sendable {
         asset: UniversalMediaAsset
     ) -> VisualQualityReport {
         let size = QualityAssessment.sampleSize(width: image.width, height: image.height)
-        let width = size.width, height = size.height
+        let width = size.width
+        let height = size.height
         var pixels = [UInt8](repeating: 0, count: width * height)
         guard width > 8, height > 8, let context = CGContext(data: &pixels, width: width, height: height,
             bitsPerComponent: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),

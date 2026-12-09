@@ -391,7 +391,7 @@ public struct MobileSwipeCleanView: View {
     private func animateOut(to x: CGFloat, y: CGFloat = 0) {
         withAnimation(.easeOut(duration: 0.22)) {
             drag.offset = CGSize(width: x, height: y)
-            drag.rotation = x == 0 ? 0 : (x > 0 ? 15 : -15)
+            if x == 0 { drag.rotation = 0 } else { drag.rotation = x > 0 ? 15 : -15 }
         }
         finishSwipeAfterAnimation()
     }

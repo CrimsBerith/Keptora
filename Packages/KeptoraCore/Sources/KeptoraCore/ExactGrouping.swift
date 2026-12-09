@@ -118,8 +118,8 @@ public actor UniversalExactScanner {
         resuming checkpoint: UniversalScanCheckpoint? = nil,
         control: LibraryAnalysisControl? = nil,
         checkpointInterval: Int = 100,
-        checkpointUpdate: @escaping @Sendable (UniversalScanCheckpoint) -> Void = { _ in },
-        groupsUpdate: @escaping @Sendable ([UniversalExactGroup]) -> Void = { _ in },
+        checkpointUpdate: @escaping @Sendable (UniversalScanCheckpoint) -> Void = { _ in /* not reported */ },
+        groupsUpdate: @escaping @Sendable ([UniversalExactGroup]) -> Void = { _ in /* not reported */ },
         progress: @escaping @Sendable (_ processed: Int, _ total: Int, _ current: String) -> Void
     ) async throws -> (assets: [UniversalMediaAsset], groups: [UniversalExactGroup], skippedNetwork: Int, fingerprintsByAssetID: [String: UniversalExactFingerprint], issues: [AnalysisIssue]) {
         let assets: [UniversalMediaAsset]
@@ -322,14 +322,13 @@ public actor UniversalExactScanner {
                 }
 
                 // Replay from prior checkpoint if valid and revision matches
-                if let prior = resumableEntries[asset.id], Self.sameRevision(asset, prior.sourceAsset) {
-                    // Singletons can keep their unique fingerprint; candidates require real SHA256 (not "unique:")
-                    if !isCandidate || !prior.fingerprint.digest.hasPrefix("unique:") {
-                        add(prior.fingerprint, prior.fingerprintedAsset)
-                        metrics.cacheHits += 1
-                        completedEntries.append(prior)
-                        continue
-                    }
+                // Singletons can keep their unique fingerprint; candidates require real SHA256 (not "unique:")
+                if let prior = resumableEntries[asset.id], Self.sameRevision(asset, prior.sourceAsset),
+                   !isCandidate || !prior.fingerprint.digest.hasPrefix("unique:") {
+                    add(prior.fingerprint, prior.fingerprintedAsset)
+                    metrics.cacheHits += 1
+                    completedEntries.append(prior)
+                    continue
                 }
 
                 let cachedEntry: MediaFingerprintDiskCache.CacheEntry?
@@ -363,7 +362,7 @@ public actor UniversalExactScanner {
                 metrics.hashedOriginals += 1
                 hashing.addTask {
                     do {
-                        return (asset, .success(try await adapter.exactFingerprint(for: asset, allowNetwork: allowNetwork, progress: { _ in })))
+                        return (asset, .success(try await adapter.exactFingerprint(for: asset, allowNetwork: allowNetwork, progress: { _ in /* not reported */ })))
                     } catch {
                         return (asset, .failure(error))
                     }

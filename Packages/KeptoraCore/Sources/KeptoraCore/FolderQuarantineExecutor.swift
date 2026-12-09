@@ -55,7 +55,7 @@ public actor FolderQuarantineExecutor {
             }
             try validateReviewed([selection.asset])
             let rev = LibraryFileRevision.capture(at: originalURL)
-            let fresh = try await StreamingSHA256.file(at: originalURL, progress: { _ in })
+            let fresh = try await StreamingSHA256.file(at: originalURL, progress: { _ in /* not reported */ })
             try validateReviewed([selection.asset])
             guard fresh.digest == selection.expectedDigest else {
                 throw UniversalScanError.cleanupNotPermitted("A selected file changed after review. Scan again before cleanup.")
@@ -91,7 +91,7 @@ public actor FolderQuarantineExecutor {
                 try await beforeQuarantineMove?(operation, index)
                 let currentRev = LibraryFileRevision.capture(at: operation.originalURL)
                 if currentRev == nil || currentRev != prevalidatedRevisions[operation.originalURL] {
-                    let beforeMove = try await StreamingSHA256.file(at: operation.originalURL, progress: { _ in })
+                    let beforeMove = try await StreamingSHA256.file(at: operation.originalURL, progress: { _ in /* not reported */ })
                     guard beforeMove.digest == operation.expectedDigest else {
                         throw UniversalScanError.cleanupNotPermitted("A selected file changed after review. Scan again before cleanup.")
                     }
@@ -99,7 +99,7 @@ public actor FolderQuarantineExecutor {
                 try validateReviewed([reviewedAssets[index]])
                 try await coordinatedMove(from: operation.originalURL, to: operation.quarantineURL)
                 completed.append(operation)
-                let afterMove = try await StreamingSHA256.file(at: operation.quarantineURL, progress: { _ in })
+                let afterMove = try await StreamingSHA256.file(at: operation.quarantineURL, progress: { _ in /* not reported */ })
                 guard afterMove.digest == operation.expectedDigest else {
                     throw UniversalScanError.cleanupNotPermitted("A selected file changed while moving. The operation was rolled back.")
                 }
@@ -244,7 +244,7 @@ public actor FolderQuarantineExecutor {
                 let currentRevision = LibraryFileRevision.capture(at: operation.quarantineURL)
                 let unchangedSincePreflight = beforeRestoreMove == nil && validatedRevisions[operation.id] != nil && validatedRevisions[operation.id] == currentRevision
                 if !unchangedSincePreflight {
-                    let before = try await StreamingSHA256.file(at: operation.quarantineURL, progress: { _ in })
+                    let before = try await StreamingSHA256.file(at: operation.quarantineURL, progress: { _ in /* not reported */ })
                     guard before.digest == operation.expectedDigest,
                           currentRevision == LibraryFileRevision.capture(at: operation.quarantineURL) else {
                         throw UnifiedLibraryError.selectionChanged
@@ -256,7 +256,7 @@ public actor FolderQuarantineExecutor {
                 try await coordinatedMove(from: operation.quarantineURL, to: operation.originalURL)
                 completed.append(operation)
                 try await afterRestoreMove?(operation, position)
-                let after = try await StreamingSHA256.file(at: operation.originalURL, progress: { _ in })
+                let after = try await StreamingSHA256.file(at: operation.originalURL, progress: { _ in /* not reported */ })
                 guard after.digest == operation.expectedDigest else { throw UnifiedLibraryError.selectionChanged }
                 if let index = restored.operations.firstIndex(where: { $0.id == operation.id }) { restored.operations[index].state = .restored }
                 // A durable partial restore must not claim every operation is complete.
@@ -290,7 +290,7 @@ public actor FolderQuarantineExecutor {
         }
         let revision = LibraryFileRevision.capture(at: url)
         if let revision, let cached = verified[url], cached.0 == revision { return cached.1 }
-        let hash = try await StreamingSHA256.file(at: url, progress: { _ in })
+        let hash = try await StreamingSHA256.file(at: url, progress: { _ in /* not reported */ })
         guard revision == LibraryFileRevision.capture(at: url) else { throw UnifiedLibraryError.selectionChanged }
         if let revision { verified[url] = (revision, hash) }
         return hash
@@ -303,13 +303,14 @@ public actor FolderQuarantineExecutor {
             let inRecovery = FileManager.default.fileExists(atPath: op.quarantineURL.path)
             let atOriginal = FileManager.default.fileExists(atPath: op.originalURL.path)
             let location = inRecovery ? op.quarantineURL : op.originalURL
-            let hash = try? await Task.detached { try await StreamingSHA256.file(at: location, progress: { _ in }) }.value
+            let hash = try? await Task.detached { try await StreamingSHA256.file(at: location, progress: { _ in /* not reported */ }) }.value
             let valid = hash?.digest == op.expectedDigest
             if isQuarantineRollback && !inRecovery && atOriginal && valid {
                 record.operations[i].state = .planned
                 record.operations[i].needsAttention = false
             } else {
-                record.operations[i].state = valid ? (inRecovery ? .moved : .restored) : .interrupted
+                if !valid { record.operations[i].state = .interrupted }
+                else { record.operations[i].state = inRecovery ? .moved : .restored }
                 record.operations[i].needsAttention = !valid || (inRecovery && atOriginal)
             }
         }

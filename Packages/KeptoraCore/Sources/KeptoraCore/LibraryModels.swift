@@ -383,7 +383,7 @@ public protocol SourceAdapter: Sendable {
 }
 
 extension SourceAdapter {
-    public func enumerateAssets(batchSize: Int, control: LibraryAnalysisControl?, onBatch: @escaping @Sendable ([UniversalMediaAsset]) async -> Void) async throws -> [UniversalMediaAsset] {
+    public func enumerateAssets(batchSize _: Int, control: LibraryAnalysisControl?, onBatch: @escaping @Sendable ([UniversalMediaAsset]) async -> Void) async throws -> [UniversalMediaAsset] {
         try await control?.waitIfPaused()
         let items = try await enumerateAssets(); await onBatch(items); return items
     }

@@ -43,7 +43,7 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
     public func requestAuthorization() async -> SourceAuthorization { .authorized }
 
     public func enumerateAssets() async throws -> [UniversalMediaAsset] {
-        try await enumerateAssets(batchSize: 100, control: nil, onBatch: { _ in })
+        try await enumerateAssets(batchSize: 100, control: nil, onBatch: { _ in /* not reported */ })
     }
     public func enumerateAssets(batchSize: Int, control: LibraryAnalysisControl?, onBatch: @escaping @Sendable ([UniversalMediaAsset]) async -> Void) async throws -> [UniversalMediaAsset] {
         let keys: Set<URLResourceKey> = [

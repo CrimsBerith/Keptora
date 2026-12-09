@@ -115,10 +115,9 @@ public actor FolderWatchdogService {
             }
             
             // Check streaming digest
-            if let digest = try? await StreamingSHA256.file(at: file, progress: { _ in }).digest {
-                if self.knownDigests.contains(digest) {
-                    onDuplicateDetected(file.lastPathComponent, digest)
-                }
+            if let digest = try? await StreamingSHA256.file(at: file, progress: { _ in /* not reported */ }).digest,
+               self.knownDigests.contains(digest) {
+                onDuplicateDetected(file.lastPathComponent, digest)
             }
         }
     }

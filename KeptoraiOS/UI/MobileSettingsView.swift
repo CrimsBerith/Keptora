@@ -177,7 +177,7 @@ struct MobileSettingsView: View {
                             cacheCleared = true
                         }
                     }
-                    Button("Cancel", role: .cancel) {}
+                    Button("Cancel", role: .cancel) { /* dismissing the dialog is the action */ }
                 } message: {
                     Text("Your photos and decisions are not touched. Thumbnails reload as needed, and the next scan may take longer while fingerprints are recomputed.")
                 }
