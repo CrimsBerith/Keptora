@@ -239,16 +239,8 @@ public actor VisualSimilarityAnalyzer {
         let rhsBucket = rhsReport.isFinite ? Int((rhsReport / 2.0).rounded()) : Int.min
         if lhsBucket != rhsBucket { return lhsBucket > rhsBucket }
 
-        if lhsPixels != rhsPixels { return lhsPixels > rhsPixels }
-
-        let lhsBytes = lhs.byteCount ?? 0
-        let rhsBytes = rhs.byteCount ?? 0
-        if lhsBytes != rhsBytes { return lhsBytes > rhsBytes }
-
-        let lhsDate = lhs.creationDate ?? lhs.modificationDate ?? .distantFuture
-        let rhsDate = rhs.creationDate ?? rhs.modificationDate ?? .distantFuture
-        if lhsDate != rhsDate { return lhsDate < rhsDate }
-        return lhs.id < rhs.id
+        // Remaining ties follow the shared keeper policy (pixels, bytes, duration, date, name).
+        return UniversalKeeperPolicy.prefersAsKeeper(lhs, rhs)
     }
 
     static func resolutionTier(_ pixels: Int64) -> Int {

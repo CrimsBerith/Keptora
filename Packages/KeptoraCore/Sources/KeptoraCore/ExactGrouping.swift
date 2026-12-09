@@ -233,6 +233,13 @@ public actor UniversalExactScanner {
             }
         }
 
+        func complete(_ asset: UniversalMediaAsset, as fingerprintedAsset: UniversalMediaAsset, _ fingerprint: UniversalExactFingerprint) {
+            add(fingerprint, fingerprintedAsset)
+            completedEntries.append(.init(sourceAsset: asset, fingerprintedAsset: fingerprintedAsset, fingerprint: fingerprint))
+            pendingEntriesCount += 1
+            emitCheckpointIfNeeded()
+        }
+
         func recordSingleton(_ asset: UniversalMediaAsset) {
             let sig = assetSignatures[asset.id] ?? ""
             let parsedSize = sig.hasPrefix("s:") ? Int64(sig.dropFirst(2)) : nil
@@ -245,10 +252,7 @@ public actor UniversalExactScanner {
                 byteCount: resolvedByteCount > 0 ? resolvedByteCount : nil,
                 requiresNetwork: asset.requiresNetwork
             )
-            add(fingerprint, fingerprintedAsset)
-            completedEntries.append(.init(sourceAsset: asset, fingerprintedAsset: fingerprintedAsset, fingerprint: fingerprint))
-            pendingEntriesCount += 1
-            emitCheckpointIfNeeded()
+            complete(asset, as: fingerprintedAsset, fingerprint)
         }
 
         // Candidate duplicate: two or more assets share the exact signature. Full SHA-256 fingerprint required.
@@ -260,12 +264,9 @@ public actor UniversalExactScanner {
                     byteCount: fingerprint.byteCount,
                     requiresNetwork: false
                 )
-                add(fingerprint, fingerprintedAsset)
-                completedEntries.append(.init(sourceAsset: asset, fingerprintedAsset: fingerprintedAsset, fingerprint: fingerprint))
                 await MediaFingerprintDiskCache.shared.store(asset: asset, algorithm: MediaAnalysisVersion.exact,
                     entry: .init(assetID: asset.id, digest: fingerprint.digest, byteCount: fingerprint.byteCount, fingerprintAlgorithm: fingerprint.algorithm))
-                pendingEntriesCount += 1
-                emitCheckpointIfNeeded()
+                complete(asset, as: fingerprintedAsset, fingerprint)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -345,10 +346,7 @@ public actor UniversalExactScanner {
                         byteCount: cached.byteCount
                     )
                     let updated = asset.with(byteCount: cached.byteCount, requiresNetwork: false)
-                    add(fingerprint, updated)
-                    completedEntries.append(.init(sourceAsset: asset, fingerprintedAsset: updated, fingerprint: fingerprint))
-                    pendingEntriesCount += 1
-                    emitCheckpointIfNeeded()
+                    complete(asset, as: updated, fingerprint)
                     continue
                 }
 
