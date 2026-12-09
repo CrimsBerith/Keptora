@@ -155,6 +155,15 @@ final class KeptoraiOSUITests: XCTestCase {
     /// The Photos prompt follows the simulator's language, not the app's launch language.
     private static let fullAccessLabels = ["Allow Full Access", "Tam Erişime İzin Ver", "Vollzugriff erlauben", "Autoriser l’accès complet"]
 
+    /// Taps the full-access button of a Photos prompt, by label or by meaning; never "Limit"/"Don't".
+    @discardableResult
+    private static func tapFullAccess(in alert: XCUIElement) -> Bool {
+        if let allow = fullAccessLabels.lazy.map({ alert.buttons[$0].firstMatch }).first(where: \.exists) { allow.tap(); return true }
+        let full = alert.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'full' OR label CONTAINS[c] 'tam' OR label CONTAINS[c] 'voll' OR label CONTAINS[c] 'complet' OR label CONTAINS[c] 'all photos' OR label CONTAINS[c] 'tüm'")).firstMatch
+        if full.exists { full.tap(); return true }
+        return false
+    }
+
     /// Taps "Allow Full Access" on the system Photos prompt if it appears before `ready` exists.
     private func allowPhotosAccessIfPrompted(until ready: XCUIElement, timeout: TimeInterval = 20) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -167,19 +176,22 @@ final class KeptoraiOSUITests: XCTestCase {
             // Newer iOS releases reword the prompt; pick its full-access button by meaning, never "Limit"/"Don't".
             let alert = springboard.alerts.firstMatch
             if alert.exists {
-                let full = alert.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'full' OR label CONTAINS[c] 'tam' OR label CONTAINS[c] 'voll' OR label CONTAINS[c] 'complet' OR label CONTAINS[c] 'all photos' OR label CONTAINS[c] 'tüm'")).firstMatch
-                if full.exists { full.tap(); return }
+                if Self.tapFullAccess(in: alert) { return }
             }
             _ = ready.waitForExistence(timeout: 1)
         }
     }
     private func connectRealPhotos(_ app: XCUIApplication) throws {
+        // The prompt can arrive after the polling window. XCTest then answers it with its default
+        // handler, which taps "Don't Allow"; this monitor grants full access instead.
+        let monitor = addUIInterruptionMonitor(withDescription: "Photos access") { Self.tapFullAccess(in: $0) }
+        defer { removeUIInterruptionMonitor(monitor) }
         let listed = app.staticTexts["archive.visibleCount"]
         // A tap that lands while the app is still finishing launch can be ignored; try again.
         for _ in 0..<3 where !listed.exists {
             let open = app.buttons["library.source.photos"]
             if open.exists && open.isHittable { open.tap() }
-            allowPhotosAccessIfPrompted(until: listed, timeout: 10)
+            allowPhotosAccessIfPrompted(until: listed, timeout: 20)
         }
         guard listed.waitForExistence(timeout: 20) else {
             throw XCTSkip("Grant Photos access before running the real-media integration test.")
