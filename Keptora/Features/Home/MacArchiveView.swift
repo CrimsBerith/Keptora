@@ -70,6 +70,13 @@ struct MacScanSourcesSection: View {
 struct MacSourceSetupView: View {
     var isStartupSetup = false
     @EnvironmentObject private var archive: MacArchiveModel
+    private var photosUnavailableMessage: LocalizedStringKey {
+        switch archive.authorization {
+        case .unavailable: return "Photos is not available on this device."
+        case .restricted: return "Access is restricted on this device."
+        default: return "Photos access disabled"
+        }
+    }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
@@ -661,13 +668,6 @@ struct MacArchiveView: View {
             archive.selectItems(LibraryRangeSelection.items(from: anchor, through: item.id, in: orderedVisible))
         } else { archive.toggleSelection(item); rangeAnchor = item.id }
         keyboardFocus = item.id
-    }
-    private var photosUnavailableMessage: LocalizedStringKey {
-        switch archive.authorization {
-        case .unavailable: return "Photos is not available on this device."
-        case .restricted: return "Access is restricted on this device."
-        default: return "Photos access disabled"
-        }
     }
     private func moveFocus(_ direction: MoveCommandDirection) {
         let items = orderedVisible
