@@ -38,15 +38,21 @@ public struct QualityAssessment: Codable, Hashable, Sendable {
 
     public static func evaluate(luma: [UInt8], width: Int, height: Int, originalWidth: Int, originalHeight: Int) -> Self {
         guard width > 8, height > 8, width <= 4096, height <= 4096, luma.count == width * height else { return .unavailable }
-        var sum = 0.0, squared = 0.0, darkCount = 0, brightCount = 0
+        var sum = 0.0
+        var squared = 0.0
+        var darkCount = 0
+        var brightCount = 0
         for pixel in luma {
             let value = Double(pixel); sum += value; squared += value * value
             if pixel < 10 { darkCount += 1 }
             if pixel > 245 { brightCount += 1 }
         }
-        let count = Double(luma.count), mean = sum / count
+        let count = Double(luma.count)
+        let mean = sum / count
         let variance = max(0, squared / count - mean * mean)
-        var gradients = 0, edges = 0, laplacian = 0
+        var gradients = 0
+        var edges = 0
+        var laplacian = 0
         let interior = Double((width - 2) * (height - 2))
         for y in 1..<(height - 1) { for x in 1..<(width - 1) {
             let i = y * width + x
@@ -55,8 +61,10 @@ public struct QualityAssessment: Codable, Hashable, Sendable {
             if gradient > 24 { edges += 1 }
             laplacian += abs(Int(luma[i - 1]) + Int(luma[i + 1]) + Int(luma[i - width]) + Int(luma[i + width]) - 4 * Int(luma[i]))
         } }
-        let gradient = Double(gradients) / interior, curvature = Double(laplacian) / interior
-        let darkFraction = Double(darkCount) / count, brightFraction = Double(brightCount) / count
+        let gradient = Double(gradients) / interior
+        let curvature = Double(laplacian) / interior
+        let darkFraction = Double(darkCount) / count
+        let brightFraction = Double(brightCount) / count
         var findings: [Finding] = []
         if originalWidth > 0, originalHeight > 0, max(originalWidth, originalHeight) < 1000 { findings.append(.lowResolution) }
         if mean < 24, darkFraction > 0.65 { findings.append(.dark) }

@@ -66,7 +66,7 @@ public actor SyntheticScanSourceAdapter: SourceAdapter {
 
     public func exactFingerprint(
         for asset: UniversalMediaAsset,
-        allowNetwork: Bool,
+        allowNetwork _: Bool,
         progress: @escaping @Sendable (Int64) -> Void
     ) async throws -> UniversalExactFingerprint {
         guard asset.sourceID == source.id else {

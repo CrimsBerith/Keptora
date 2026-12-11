@@ -159,7 +159,7 @@ struct MobileSourceLibraryView: View {
                 Button("Open Settings") { store.openPhotosSettings() }
                     .accessibilityIdentifier("ios.photosPermission.openSettings")
             }
-            Button("Not Now", role: .cancel) { }
+            Button("Not Now", role: .cancel) { /* dismissing the dialog is the action */ }
                 .accessibilityIdentifier("ios.photosPermission.notNow")
         } message: {
             Text(store.photosPermissionHelpMessage)

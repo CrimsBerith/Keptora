@@ -319,7 +319,7 @@ private struct MobileArchiveSearchField: UIViewRepresentable {
         searchBar.searchTextField.font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: searchBar.traitCollection)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UISearchBar, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UISearchBar, context _: Context) -> CGSize? {
         let width = proposal.width ?? 320
         let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         return CGSize(width: width, height: max(MobileKeptoraDesign.minimumTouchTarget, fitted.height))
@@ -332,7 +332,7 @@ private struct MobileArchiveSearchField: UIViewRepresentable {
             self.parent = parent
         }
 
-        func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        func searchBar(_ _: UISearchBar, textDidChange searchText: String) {
             parent.text = searchText
         }
 
@@ -731,7 +731,8 @@ struct MobileLibraryView: View {
     private enum GalleryMode: Int { case review, blocks, dates }
 
     private var galleryMode: GalleryMode {
-        filterCriteria.finding != .all ? .review : filterCriteria.smartOrder ? .blocks : .dates
+        if filterCriteria.finding != .all { return .review }
+        return filterCriteria.smartOrder ? .blocks : .dates
     }
 
     /// Same conditions under which `libraryContent` shows one of the photo grids.
@@ -1928,7 +1929,7 @@ struct MobileSelectionReviewSheet: View {
                     }
                 } label: { Text(L10n.plural("Remove %lld Items", capturedIDs.count)) }
                 .disabled(isExecutingCleanup)
-                Button("Cancel", role: .cancel) { }
+                Button("Cancel", role: .cancel) { /* dismissing the dialog is the action */ }
             } message: { Text("Only the items listed here will be removed. Review the destination and recovery conditions before continuing.") }
             .alert("Cleanup Completed", isPresented: $completed) {
                 Button("View in History") { store.selectedTab = .history; dismiss() }

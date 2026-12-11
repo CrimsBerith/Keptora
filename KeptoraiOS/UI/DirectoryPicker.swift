@@ -13,17 +13,17 @@ struct DirectoryPicker: UIViewControllerRepresentable {
         return picker
     }
 
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {
+    func updateUIViewController(_ _: UIDocumentPickerViewController, context: Context) {
         context.coordinator.completion = completion
     }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
         var completion: (URL?) -> Void
         init(completion: @escaping (URL?) -> Void) { self.completion = completion }
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        func documentPicker(_ _: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             completion(urls.first)
         }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { completion(nil) }
+        func documentPickerWasCancelled(_ _: UIDocumentPickerViewController) { completion(nil) }
     }
 }
 

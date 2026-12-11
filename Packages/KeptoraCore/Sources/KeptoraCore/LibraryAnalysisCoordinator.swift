@@ -13,6 +13,12 @@ public enum LibraryAnalysisUpdate: Sendable {
     case failure(AnalysisStage, String)
     case metrics(AnalysisStage, AnalysisWorkMetrics)
     case finished(AnalysisSessionProgress)
+
+    /// Progress ticks change nothing worth saving.
+    public var isProgress: Bool {
+        if case .progress = self { return true }
+        return false
+    }
 }
 
 /// Analyzers report progress for every item. Spawning a Task per item to reach the
@@ -66,7 +72,7 @@ public actor LibraryAnalysisCoordinator {
                     configuration: LibraryConfiguration = .init(), control: LibraryAnalysisControl? = nil,
                     checkpoint: UniversalScanCheckpoint? = nil,
                     forwardPartialCatalogue: Bool = true,
-                    checkpointUpdate: @escaping @Sendable (UniversalScanCheckpoint) -> Void = { _ in }) async throws {
+                    checkpointUpdate: @escaping @Sendable (UniversalScanCheckpoint) -> Void = { _ in /* not reported */ }) async throws {
         self.configuration = configuration; self.control = control
         self.session = AnalysisSessionProgress()
         lastProgress.removeAll(); lastProcessed.removeAll()

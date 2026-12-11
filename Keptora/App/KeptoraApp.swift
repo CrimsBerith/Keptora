@@ -11,7 +11,7 @@ private final class KeptoraAppDelegate: NSObject, NSApplicationDelegate {
     private var terminating = false
     private var fallbackWindow: NSWindow?
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    func applicationDidFinishLaunching(_ _: Notification) {
         archive.authorizeSuggestions = { [weak self] identifiers in
             guard let self else { return false }
             let ids = identifiers.map { AssetID(rawValue: $0) }
@@ -34,7 +34,7 @@ private final class KeptoraAppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    func applicationShouldHandleReopen(_ _: NSApplication, hasVisibleWindows _: Bool) -> Bool {
         showMainWindowIfNeeded()
         return true
     }

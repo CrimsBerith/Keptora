@@ -55,30 +55,30 @@ private final class MacSourceDirectoryObserver: NSObject, NSFilePresenter, @unch
     }
     deinit { NSFileCoordinator.removeFilePresenter(self) }
     func presentedItemDidChange() { changed() }
-    func presentedSubitemDidAppear(at url: URL) { changed() }
-    func presentedSubitemDidChange(at url: URL) { changed() }
-    func presentedSubitem(at oldURL: URL, didMoveTo newURL: URL) { changed() }
+    func presentedSubitemDidAppear(at _: URL) { changed() }
+    func presentedSubitemDidChange(at _: URL) { changed() }
+    func presentedSubitem(at _: URL, didMoveTo _: URL) { changed() }
 }
 
 /// Command-A belongs to the gallery's window and yields to native text editing and sheets.
 struct MacGalleryKeyboardMonitor: NSViewRepresentable {
     var selectAll: () -> Void
-    var find: () -> Void = {}
-    var undo: () -> Void = {}
-    var redo: () -> Void = {}
+    var find: () -> Void = { /* set by the view that owns the action */ }
+    var undo: () -> Void = { /* set by the view that owns the action */ }
+    var redo: () -> Void = { /* set by the view that owns the action */ }
     func makeCoordinator() -> Coordinator { Coordinator(selectAll: selectAll, find: find, undo: undo, redo: redo) }
     func makeNSView(context: Context) -> NSView {
         let view = EventProbe(); context.coordinator.view = view; return view
     }
-    func updateNSView(_ nsView: NSView, context: Context) {
+    func updateNSView(_ _: NSView, context: Context) {
         context.coordinator.selectAll = selectAll; context.coordinator.find = find
         context.coordinator.undo = undo; context.coordinator.redo = redo
     }
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) { coordinator.stop() }
+    static func dismantleNSView(_ _: NSView, coordinator: Coordinator) { coordinator.stop() }
     // The probe observes its window's keyboard events only. A full-size native
     // background view must let mouse events reach SwiftUI's gallery controls.
     private final class EventProbe: NSView {
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func hitTest(_ _: NSPoint) -> NSView? { nil }
     }
     @MainActor final class Coordinator {
         weak var view: NSView?
@@ -243,9 +243,9 @@ struct MacSessionHealthBanner: View {
 }
 struct MacMainWindowMarker: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { Marker() }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ _: NSView, context _: Context) { /* the view has no state to update */ }
     private final class Marker: NSView {
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func hitTest(_ _: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); window?.identifier = MacWindowIdentity.main; window?.minSize = NSSize(width: 900, height: 650) }
     }
 }

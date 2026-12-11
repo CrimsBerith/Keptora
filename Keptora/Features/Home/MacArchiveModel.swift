@@ -839,7 +839,9 @@ final class MacArchiveModel: ObservableObject {
                     let model = self
                     observer = MacArchivePhotoObserver { [weak model] in Task { @MainActor in model?.refresh() } }
                 }
-            } catch is CancellationError { }
+            } catch is CancellationError {
+                // A newer refresh replaced this one; it reports its own result.
+            }
             catch { if generation == current { self.error = error.localizedDescription } }
         }
     }
@@ -857,7 +859,9 @@ final class MacArchiveModel: ObservableObject {
         for (id, root) in folderScopes { folderAdapters[id] = FolderSourceAdapter(rootURL: root, cleanupAvailable: true, configuration: configuration) }
         analysisSession = MacAnalysisSession()
         discardScanCheckpoint = false
-        let session = analysisSession, control = analysisSession.control, resumeCheckpoint = checkpoint
+        let session = analysisSession
+        let control = analysisSession.control
+        let resumeCheckpoint = checkpoint
         analysisPaused = false; lastAnalysisAllowedNetwork = allowNetwork
         analyzing = true; sessionProgress = .init(); analysisIssues = []; analysisFailures = [:]; qualityAssessments = [:]
         exact = []; similar = []; similarVideos = []; burstGroups = []; fingerprints = [:]
@@ -928,7 +932,7 @@ final class MacArchiveModel: ObservableObject {
         case .failure(let stage, let message): analysisFailures[stage] = message; if error == nil { error = message }
         case .finished(let progress): sessionProgress = progress; checkpoint = nil
         }
-        if case .progress = update {} else { scheduleAnalysisSave() }
+        if !update.isProgress { scheduleAnalysisSave() }
     }
     private func restoreSavedIssues(_ value: MacSavedAnalysis) {
         analysisIssues = value.issues ?? []
@@ -1330,7 +1334,8 @@ final class MacArchiveModel: ObservableObject {
     }
     #if DEBUG || KEPTORA_TESTING
     private func installUnifiedFixture(at root: URL) throws {
-        let first = root.appendingPathComponent("Camera"), second = root.appendingPathComponent("Files")
+        let first = root.appendingPathComponent("Camera")
+        let second = root.appendingPathComponent("Files")
         for folder in [first, second] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         func jpeg(color: NSColor) throws -> Data {
             guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 96, pixelsHigh: 96, bitsPerSample: 8,
@@ -1343,7 +1348,8 @@ final class MacArchiveModel: ObservableObject {
             return data
         }
         if (try? FileManager.default.contentsOfDirectory(atPath: first.path))?.isEmpty ?? true {
-            let copy = try jpeg(color: .systemBlue), different = try jpeg(color: .systemOrange)
+            let copy = try jpeg(color: .systemBlue)
+            let different = try jpeg(color: .systemOrange)
             for (url, data) in [(first.appendingPathComponent("original.jpg"), copy), (second.appendingPathComponent("copy.jpg"), copy),
                                 (first.appendingPathComponent("holiday.jpg"), different)] {
                 if !FileManager.default.fileExists(atPath: url.path) { try data.write(to: url) }
@@ -1365,5 +1371,5 @@ final class MacArchivePhotoObserver: NSObject, PHPhotoLibraryChangeObserver, @un
         self.changed = changed; super.init(); PHPhotoLibrary.shared().register(self)
     }
     deinit { PHPhotoLibrary.shared().unregisterChangeObserver(self) }
-    func photoLibraryDidChange(_ changeInstance: PHChange) { changed() }
+    func photoLibraryDidChange(_ _: PHChange) { changed() }
 }

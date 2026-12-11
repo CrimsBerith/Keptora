@@ -58,14 +58,21 @@ public struct LibraryConfiguration: Codable, Hashable, Sendable {
                      excludedFolders: list("Keptora.ExcludedFolderNames"), excludedExtensions: list("Keptora.ExcludedExtensions"),
                      checkpointInterval: defaults.object(forKey: "Keptora.CheckpointInterval") == nil ? 100 : defaults.integer(forKey: "Keptora.CheckpointInterval"))
     }
-    public var visualThreshold: Float { 0.30 * (sensitivity == "discovery" ? 1 : sensitivity == "balanced" ? 0.90 : 0.78) }
+    public var visualThreshold: Float {
+        switch sensitivity {
+        case "discovery": return 0.30
+        case "balanced": return 0.30 * 0.90
+        default: return 0.30 * 0.78
+        }
+    }
     public func excludesDirectory(_ name: String) -> Bool {
         [".keptora quarantine", ".git", "node_modules", "@eadir"].contains(name.lowercased()) || excludedFolders.contains(name.lowercased())
     }
     public func excludesExtension(_ name: String) -> Bool { excludedExtensions.contains(name.lowercased()) }
     public func keeperID(in assets: [UniversalMediaAsset], recommendedKeeperID: String? = nil, quality: [String: QualityAssessment] = [:]) -> String? {
         assets.sorted { lhs, rhs in
-            let a = UniversalKeeperPolicy.qualityScore(for: lhs), b = UniversalKeeperPolicy.qualityScore(for: rhs)
+            let a = UniversalKeeperPolicy.qualityScore(for: lhs)
+            let b = UniversalKeeperPolicy.qualityScore(for: rhs)
             if a != b { return a > b }
             switch keeper {
             case .oldest, .newest:
@@ -417,7 +424,7 @@ public actor LibraryCleanupPreflight {
         var result: [(asset: UniversalMediaAsset, expectedDigest: String)] = []
         for asset in assets {
             try Task.checkCancellation(); try validate([asset])
-            let hash = try await adapter.exactFingerprint(for: asset, allowNetwork: false, progress: { _ in })
+            let hash = try await adapter.exactFingerprint(for: asset, allowNetwork: false, progress: { _ in /* not reported */ })
             try validate([asset])
             if let reviewed = reviewedFingerprints[asset.id], hash != reviewed { throw UnifiedLibraryError.selectionChanged }
             result.append((asset, hash.digest))

@@ -212,7 +212,8 @@ public actor UnifiedLibraryAdapter: SourceAdapter {
     public func enumerateAssets(control: LibraryAnalysisControl? = nil, onSourceBatch: (@Sendable ([UniversalMediaAsset], [LibrarySourceCoverage], LibrarySourceCatalogue) async -> Void)?) async throws -> [UniversalMediaAsset] {
         let sessionToken = UUID()
         self.activeSessionToken = sessionToken
-        var items: [UniversalMediaAsset] = [], reports: [LibrarySourceCoverage] = []
+        var items: [UniversalMediaAsset] = []
+        var reports: [LibrarySourceCoverage] = []
         var batches: [String: [UniversalMediaAsset]] = [:]
         coverage = []; catalogue = .init(); partialItems = [:]; lastPartialPublish = .distantPast
         for adapter in adapters {

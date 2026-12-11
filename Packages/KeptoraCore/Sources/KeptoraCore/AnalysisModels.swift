@@ -401,7 +401,8 @@ public struct LibraryReviewBlock: Identifiable, Sendable {
             guard let first = members.first else { continue }
             for id in members { if parent[id] == nil { parent[id] = id } }
             for id in members.dropFirst() {
-                let a = root(first), b = root(id)
+                let a = root(first)
+                let b = root(id)
                 if a != b { parent[max(a, b)] = min(a, b) }
             }
         }
@@ -421,7 +422,8 @@ public struct LibraryReviewBlock: Identifiable, Sendable {
                 return $0.id < $1.id
             }, groups: relations)
         }.sorted {
-            let a = $0.groups.map(\.priority).min() ?? 3, b = $1.groups.map(\.priority).min() ?? 3
+            let a = $0.groups.map(\.priority).min() ?? 3
+            let b = $1.groups.map(\.priority).min() ?? 3
             return a == b ? $0.id < $1.id : a < b
         }
         let singles = assets.filter { parent[$0.id] == nil }

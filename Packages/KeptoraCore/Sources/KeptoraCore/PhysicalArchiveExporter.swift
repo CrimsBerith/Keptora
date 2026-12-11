@@ -106,12 +106,11 @@ public enum PhysicalArchiveExporter: Sendable {
                    let dstAttr = try? fileManager.attributesOfItem(atPath: targetFile.path) {
                     let srcSize = srcAttr[.size] as? Int64 ?? (srcAttr[.size] as? NSNumber)?.int64Value ?? -1
                     let dstSize = dstAttr[.size] as? Int64 ?? (dstAttr[.size] as? NSNumber)?.int64Value ?? -2
-                    if srcSize == dstSize {
-                        if let srcHash = try? await StreamingSHA256.file(at: sourceURL, progress: { _ in }),
-                           let dstHash = try? await StreamingSHA256.file(at: targetFile, progress: { _ in }),
-                           srcHash.digest == dstHash.digest {
-                            isExactDuplicate = true
-                        }
+                    if srcSize == dstSize,
+                       let srcHash = try? await StreamingSHA256.file(at: sourceURL, progress: { _ in /* not reported */ }),
+                       let dstHash = try? await StreamingSHA256.file(at: targetFile, progress: { _ in /* not reported */ }),
+                       srcHash.digest == dstHash.digest {
+                        isExactDuplicate = true
                     }
                 }
                 

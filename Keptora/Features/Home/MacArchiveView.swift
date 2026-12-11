@@ -70,6 +70,13 @@ struct MacScanSourcesSection: View {
 struct MacSourceSetupView: View {
     var isStartupSetup = false
     @EnvironmentObject private var archive: MacArchiveModel
+    private var photosUnavailableMessage: LocalizedStringKey {
+        switch archive.authorization {
+        case .unavailable: return "Photos is not available on this device."
+        case .restricted: return "Access is restricted on this device."
+        default: return "Photos access disabled"
+        }
+    }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
@@ -109,7 +116,7 @@ struct MacSourceSetupView: View {
                                 else if archive.authorization == .notDetermined {
                                     Button("Connect Photos") { archive.connectPhotos() }
                                 } else {
-                                    Text(archive.authorization == .unavailable ? LocalizedStringKey("Photos is not available on this device.") : (archive.authorization == .restricted ? LocalizedStringKey("Access is restricted on this device.") : LocalizedStringKey("Photos access disabled")))
+                                    Text(photosUnavailableMessage)
                                     if archive.authorization == .denied {
                                         Button { archive.openPhotosSettings() } label: { Text("Open Settings").frame(minHeight: 32) }
                                             .accessibilityIdentifier("mac.sourceSetup.openSettings")
@@ -665,7 +672,13 @@ struct MacArchiveView: View {
     private func moveFocus(_ direction: MoveCommandDirection) {
         let items = orderedVisible
         guard let index = items.firstIndex(where: { $0.id == keyboardFocus }), !items.isEmpty else { return }
-        let step = direction == .left ? -1 : direction == .right ? 1 : direction == .up ? -galleryColumns : galleryColumns
+        let step: Int
+        switch direction {
+        case .left: step = -1
+        case .right: step = 1
+        case .up: step = -galleryColumns
+        default: step = galleryColumns
+        }
         let next = items[max(0, min(items.count - 1, index + step))]
         if NSEvent.modifierFlags.contains(.shift) {
             let anchor = rangeAnchor ?? items[index].id
@@ -695,6 +708,7 @@ struct MacArchiveView: View {
                         Image(systemName: "bookmark.fill")
                             .font(.caption2.weight(.semibold))
                             .padding(4).foregroundStyle(.white).background(KeptoraDesign.mintFill.opacity(0.90), in: Circle())
+                            .accessibilityLabel(Text(LocalizedStringKey(keeperLabel)))
                     }
                     Spacer(minLength: 2)
                 }
@@ -1058,7 +1072,7 @@ struct MacManualSelectionSheet: View {
             } }
                 label: { Text(L10n.plural("Remove %lld Items", expectedIDs.count)) }
                 .accessibilityIdentifier("mac.archive.review.confirmRemoval")
-            Button("Cancel", role: .cancel) { }
+            Button("Cancel", role: .cancel) { /* dismissing the dialog is the action */ }
         } message: { Text("Only the items listed here will be removed. Review the destination and recovery conditions before continuing.") }
         .alert(Text(archive.errorAlertParts.title), isPresented: archive.errorBinding(for: .review)) {
             Button("OK") { archive.error = nil }
