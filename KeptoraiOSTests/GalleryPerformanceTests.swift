@@ -152,6 +152,31 @@ final class GalleryPerformanceTests: XCTestCase {
         XCTAssertEqual(Set(projection.review.orderedAssets.map(\.id)), ["perf-1", "perf-2"])
     }
 
+    func testHiddenPhotosStayOutOfTheGridUntilTheFilterShowsThem() throws {
+        let shown = UniversalMediaAsset(id: "shown", sourceID: "photos", reference: .photoLibrary(localIdentifier: "shown"),
+                                        displayName: "shown.jpg", mediaKind: .image)
+        let hidden = UniversalMediaAsset(id: "hidden", sourceID: "photos", reference: .photoLibrary(localIdentifier: "hidden"),
+                                         displayName: "hidden.jpg", mediaKind: .image, isHidden: true)
+        func visibleIDs(_ criteria: MobileLibraryFilterCriteria) throws -> [String] {
+            let input = MobileGalleryProjectionInput(
+                assets: [shown, hidden], criteria: criteria, search: "", collectionIDs: nil, collectionKind: nil,
+                sortBySize: false, reviewGroups: [], qualityAssessments: [:], decisions: LibraryReviewDecisions()
+            )
+            return try XCTUnwrap(MobileGalleryProjectionBuilder.build(input)).visible.map(\.id)
+        }
+        var criteria = MobileLibraryFilterCriteria()
+        criteria.smartOrder = false
+        XCTAssertEqual(try visibleIDs(criteria), ["shown"])
+        XCTAssertFalse(criteria.hasActiveFilters)
+
+        criteria.showHidden = true
+        XCTAssertEqual(Set(try visibleIDs(criteria)), ["shown", "hidden"])
+        XCTAssertEqual(criteria.activeFilterBadgeCount, 1)
+
+        criteria.reset()
+        XCTAssertFalse(criteria.showHidden)
+    }
+
     func testGallerySectionsPreserveNoncontiguousMonthOrder() throws {
         let calendar = Calendar.current
         let january = try XCTUnwrap(calendar.date(from: DateComponents(year: 2025, month: 1, day: 31, hour: 12)))
