@@ -42,6 +42,8 @@ final class MetadataDoctorTests: XCTestCase {
         let copy = dir.appendingPathComponent("photo (no location).jpg")
         try makeJPEG(at: source, withGPS: true)
         XCTAssertNotNil(properties(of: source)?[kCGImagePropertyGPSDictionary])
+        let sourceTIFF = properties(of: source)?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        XCTAssertEqual(sourceTIFF?[kCGImagePropertyTIFFArtist] as? String, "Someone", "fixture must carry Artist")
 
         try MetadataDoctorEngine.stripLocationData(from: source, destinationURL: copy)
 

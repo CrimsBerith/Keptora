@@ -172,35 +172,34 @@ public enum MetadataDoctorEngine: Sendable {
         var copiedWithoutReencoding = false
         
         if supportedCopyTypes.contains(uti as String) {
-            var pathsToRemove: [CFString] = []
-            if let meta = CGImageSourceCopyMetadataAtIndex(source, 0, nil),
-               let mutableMeta = CGImageMetadataCreateMutableCopy(meta) {
-                CGImageMetadataEnumerateTagsUsingBlock(mutableMeta, nil, nil) { path, tag in
-                    let pathStr = path as String
-                    let name = (CGImageMetadataTagCopyName(tag) as String?) ?? ""
-                    let lowerPath = pathStr.lowercased()
-                    let lowerName = name.lowercased()
-                    // Location only. Credit and ownership fields such as Artist and Copyright stay, because the
-                    // person asked to remove where the photo was taken, not who made it.
+            // Merging keeps every tag the file already has, credit and ownership fields included, because the
+            // person asked to remove where the photo was taken, not who made it. kCGImageMetadataShouldExcludeGPS
+            // drops the GPS block, and a kCFNull value removes each place name.
+            let removals = CGImageMetadataCreateMutable()
+            if let meta = CGImageSourceCopyMetadataAtIndex(source, 0, nil) {
+                var placePaths: [CFString] = []
+                CGImageMetadataEnumerateTagsUsingBlock(meta, nil, nil) { path, tag in
+                    let lowerPath = (path as String).lowercased()
+                    let lowerName = ((CGImageMetadataTagCopyName(tag) as String?) ?? "").lowercased()
                     if lowerPath.contains("gps") || lowerName.contains("gps") ||
                        lowerName == "city" || lowerName == "sublocation" || lowerName == "sub-location" ||
+                       lowerName == "location" || lowerName == "state" ||
                        lowerName == "provincestate" || lowerName == "province-state" ||
-                       lowerName.contains("countryprimarylocationname") {
-                        pathsToRemove.append(path)
+                       lowerName == "country" || lowerName.contains("countryprimarylocationname") {
+                        placePaths.append(path)
                     }
                     return true
                 }
-                for p in pathsToRemove {
-                    CGImageMetadataRemoveTagWithPath(mutableMeta, nil, p)
-                }
-                let copyOptions: [CFString: Any] = [
-                    kCGImageDestinationMetadata: mutableMeta,
-                    kCGImageDestinationMergeMetadata: kCFBooleanFalse as Any
-                ]
-                var copyError: Unmanaged<CFError>?
-                if CGImageDestinationCopyImageSource(destination, source, copyOptions as CFDictionary, &copyError) {
-                    copiedWithoutReencoding = true
-                }
+                for path in placePaths { _ = CGImageMetadataSetValueWithPath(removals, nil, path, kCFNull) }
+            }
+            let copyOptions: [CFString: Any] = [
+                kCGImageDestinationMetadata: removals,
+                kCGImageDestinationMergeMetadata: kCFBooleanTrue as Any,
+                kCGImageMetadataShouldExcludeGPS: kCFBooleanTrue as Any
+            ]
+            var copyError: Unmanaged<CFError>?
+            if CGImageDestinationCopyImageSource(destination, source, copyOptions as CFDictionary, &copyError) {
+                copiedWithoutReencoding = true
             }
         }
         
