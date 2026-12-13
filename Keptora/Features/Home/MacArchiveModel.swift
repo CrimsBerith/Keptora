@@ -1004,6 +1004,18 @@ final class MacArchiveModel: ObservableObject {
         if let reviewedAssets, Set(snapshot) != Set(reviewedAssets) { error = L10n.tr("Your selection changed. Review it again before removing items."); return false }
         guard !snapshot.isEmpty, snapshot.count == expectedIDs.count else { return false }
         guard decisions.protectedIDs.intersection(expectedIDs).isEmpty else { error = L10n.tr("Unprotect these photos before selecting them for removal."); return false }
+        // A copy is only safe to remove while its group's kept item still exists. It can vanish outside Keptora
+        // between the scan and this tap, and no refresh may have run since.
+        let liveIDs = Set(assets.map(\.id))
+        let orphaned = decisions.copiesWithoutKeptItem(in: reviewGroups, removing: expectedIDs) { kept in
+            guard liveIDs.contains(kept.id) else { return false }
+            if case .file(let url) = kept.reference { return FileManager.default.fileExists(atPath: url.path) }
+            return true
+        }
+        guard orphaned.isEmpty else {
+            selection.subtract(orphaned)
+            error = L10n.tr("A selected file changed after review. Scan again before cleanup."); return false
+        }
         guard let lease = operations.acquire(operationResources, mode: .write) else { return false }
         busy = true; status = L10n.tr("Reviewing selected items…")
         var completedIDs: Set<String> = []

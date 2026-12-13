@@ -1134,6 +1134,17 @@ final class MobileKeptoraStore: ObservableObject {
         if let reviewedAssets, Set(snapshot) != Set(reviewedAssets) {
             errorMessage = L10n.tr("Your selection changed. Review it again before removing items."); return false
         }
+        // A copy is only safe to remove while its group's kept item still exists.
+        let liveIDs = Set(assets.map(\.id))
+        let orphaned = decisions.copiesWithoutKeptItem(in: reviewGroups, removing: expectedIDs) { kept in
+            guard liveIDs.contains(kept.id) else { return false }
+            if case .file(let url) = kept.reference { return FileManager.default.fileExists(atPath: url.path) }
+            return true
+        }
+        guard orphaned.isEmpty else {
+            replaceLibrarySelection(selectedLibraryIDs.subtracting(orphaned))
+            errorMessage = L10n.tr("A selected file changed after review. Scan again before cleanup."); return false
+        }
         let effectiveIntent = intent ?? removalIntent(for: snapshot)
         return await executeCleanup(selection: snapshot,
             intent: effectiveIntent, allowPartialFamilies: allowPartialFamilies,
