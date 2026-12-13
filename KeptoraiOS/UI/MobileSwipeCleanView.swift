@@ -15,7 +15,9 @@ public struct MobileSwipeCleanView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    let assets: [UniversalMediaAsset]
+    /// The deck is fixed when the cover opens. The parent's list is rebuilt during scans and Photos reloads, and
+    /// following it would move a different photo under the card the user is swiping.
+    @State private var assets: [UniversalMediaAsset]
     var onFinish: (() -> Void)? = nil
 
     @State private var currentIndex: Int = 0
@@ -45,7 +47,7 @@ public struct MobileSwipeCleanView: View {
     private let deckIDs: Set<String>
 
     public init(assets: [UniversalMediaAsset], onFinish: (() -> Void)? = nil) {
-        self.assets = assets
+        _assets = State(initialValue: assets)
         self.deckIDs = Set(assets.map(\.id))
         self.onFinish = onFinish
     }
@@ -140,6 +142,7 @@ public struct MobileSwipeCleanView: View {
             .onChange(of: store.assets) { _, currentAssets in
                 let liveIDs = Set(currentAssets.map(\.id))
                 history.removeAll { !liveIDs.contains($0.asset.id) }
+                dropRemovedCards(keeping: liveIDs)
             }
             .alert("Removal Not Completed", isPresented: Binding(
                 get: { removalAlert != nil },
@@ -413,10 +416,20 @@ public struct MobileSwipeCleanView: View {
         }
     }
 
+    /// Items that left the library leave the deck; the card in front stays the same one, or the next remaining one.
+    private func dropRemovedCards(keeping liveIDs: Set<String>) {
+        let remaining = assets.filter { liveIDs.contains($0.id) }
+        guard remaining.count != assets.count, !isProcessingSwipe else { return }
+        let frontID = currentAsset?.id
+        let passed = assets.prefix(min(currentIndex, assets.count)).filter { liveIDs.contains($0.id) }.count
+        assets = remaining
+        currentIndex = frontID.flatMap { id in remaining.firstIndex { $0.id == id } } ?? passed
+    }
+
     private func undoLast() {
         guard !isProcessingSwipe else { return }
         guard let last = history.popLast() else { return }
-        currentIndex = last.index
+        currentIndex = assets.firstIndex { $0.id == last.asset.id } ?? last.index
         if last.wasSelected {
             store.selectLibraryItems([last.asset])
         } else if store.selectedLibraryIDs.contains(last.asset.id) {

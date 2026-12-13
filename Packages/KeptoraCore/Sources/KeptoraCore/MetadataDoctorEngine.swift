@@ -77,7 +77,7 @@ public enum MetadataDoctorEngine: Sendable {
             if let value = attributes[key] { preserved[key] = value }
         }
         if !preserved.isEmpty { try fileManager.setAttributes(preserved, ofItemAtPath: temporaryURL.path) }
-        _ = try fileManager.replaceItemAt(movieURL, withItemAt: temporaryURL)
+        try replaceKeepingOriginal(movieURL, with: temporaryURL)
         if !preserved.isEmpty { try fileManager.setAttributes(preserved, ofItemAtPath: movieURL.path) }
     }
     
@@ -172,37 +172,43 @@ public enum MetadataDoctorEngine: Sendable {
         var copiedWithoutReencoding = false
         
         if supportedCopyTypes.contains(uti as String) {
-            var pathsToRemove: [CFString] = []
-            if let meta = CGImageSourceCopyMetadataAtIndex(source, 0, nil),
-               let mutableMeta = CGImageMetadataCreateMutableCopy(meta) {
-                CGImageMetadataEnumerateTagsUsingBlock(mutableMeta, nil, nil) { path, tag in
-                    let pathStr = path as String
-                    let name = (CGImageMetadataTagCopyName(tag) as String?) ?? ""
-                    let lowerPath = pathStr.lowercased()
-                    let lowerName = name.lowercased()
+            // Merging keeps every tag the file already has, credit and ownership fields included, because the
+            // person asked to remove where the photo was taken, not who made it. kCGImageMetadataShouldExcludeGPS
+            // drops the GPS block, and a kCFNull value removes each place name.
+            let removals = CGImageMetadataCreateMutable()
+            if let meta = CGImageSourceCopyMetadataAtIndex(source, 0, nil) {
+                var placePaths: [CFString] = []
+                CGImageMetadataEnumerateTagsUsingBlock(meta, nil, nil) { path, tag in
+                    let lowerPath = (path as String).lowercased()
+                    let lowerName = ((CGImageMetadataTagCopyName(tag) as String?) ?? "").lowercased()
                     if lowerPath.contains("gps") || lowerName.contains("gps") ||
-                       lowerName == "artist" || lowerName == "copyright" || lowerName == "byline" || lowerName == "by-line" ||
-                       lowerName == "cameraownername" || lowerName == "ownername" || lowerName == "usercomment" ||
                        lowerName == "city" || lowerName == "sublocation" || lowerName == "sub-location" ||
-                       lowerName.contains("countryprimarylocationname") {
-                        pathsToRemove.append(path)
+                       lowerName == "location" || lowerName == "state" ||
+                       lowerName == "provincestate" || lowerName == "province-state" ||
+                       lowerName == "country" || lowerName.contains("countryprimarylocationname") {
+                        placePaths.append(path)
                     }
                     return true
                 }
-                for p in pathsToRemove {
-                    CGImageMetadataRemoveTagWithPath(mutableMeta, nil, p)
-                }
-                let copyOptions: [CFString: Any] = [
-                    kCGImageDestinationMetadata: mutableMeta,
-                    kCGImageDestinationMergeMetadata: kCFBooleanFalse as Any
-                ]
-                var copyError: Unmanaged<CFError>?
-                if CGImageDestinationCopyImageSource(destination, source, copyOptions as CFDictionary, &copyError) {
-                    copiedWithoutReencoding = true
-                }
+                for path in placePaths { _ = CGImageMetadataSetValueWithPath(removals, nil, path, kCFNull) }
+            }
+            let copyOptions: [CFString: Any] = [
+                kCGImageDestinationMetadata: removals,
+                kCGImageDestinationMergeMetadata: kCFBooleanTrue as Any,
+                kCGImageMetadataShouldExcludeGPS: kCFBooleanTrue as Any
+            ]
+            var copyError: Unmanaged<CFError>?
+            if CGImageDestinationCopyImageSource(destination, source, copyOptions as CFDictionary, &copyError) {
+                copiedWithoutReencoding = true
             }
         }
         
+        if !copiedWithoutReencoding, isInPlace {
+            // Writing the pixels again would lower the quality of the only copy, so the file is left as it is.
+            try? FileManager.default.removeItem(at: targetWriteURL)
+            throw MetadataDoctorError.wouldReencode
+        }
+
         if !copiedWithoutReencoding {
             for i in 0..<count {
                 if var properties = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any] {
@@ -210,23 +216,13 @@ public enum MetadataDoctorEngine: Sendable {
                     // key keeps the original value. kCFNull is what actually removes it.
                     properties[kCGImagePropertyGPSDictionary] = kCFNull
                     
-                    // Clean sensitive TIFF, IPTC and EXIF owner/location fields
-                    if var tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
-                        tiff[kCGImagePropertyTIFFArtist] = kCFNull
-                        tiff[kCGImagePropertyTIFFCopyright] = kCFNull
-                        properties[kCGImagePropertyTIFFDictionary] = tiff
-                    }
+                    // Clean IPTC place names; owner and credit fields stay.
                     if var iptc = properties[kCGImagePropertyIPTCDictionary] as? [CFString: Any] {
                         iptc[kCGImagePropertyIPTCCity] = kCFNull
                         iptc[kCGImagePropertyIPTCSubLocation] = kCFNull
+                        iptc[kCGImagePropertyIPTCProvinceState] = kCFNull
                         iptc[kCGImagePropertyIPTCCountryPrimaryLocationName] = kCFNull
-                        iptc[kCGImagePropertyIPTCByline] = kCFNull
                         properties[kCGImagePropertyIPTCDictionary] = iptc
-                    }
-                    if var exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] {
-                        exif[kCGImagePropertyExifCameraOwnerName] = kCFNull
-                        exif[kCGImagePropertyExifUserComment] = kCFNull
-                        properties[kCGImagePropertyExifDictionary] = exif
                     }
                     
                     CGImageDestinationAddImageFromSource(destination, source, i, properties as CFDictionary)
@@ -251,27 +247,10 @@ public enum MetadataDoctorEngine: Sendable {
         }
         
         if let tempURL {
-            do {
-                _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: tempURL, backupItemName: nil, options: [])
-            } catch {
-                // Fallback for mount points where replaceItemAt is unsupported. The original is
-                // moved aside first so a failed move can be rolled back instead of losing it.
-                let backupURL = destinationURL.deletingLastPathComponent()
-                    .appendingPathComponent(".bak_keptora_\(UUID().uuidString)_\(destinationURL.lastPathComponent)")
-                do {
-                    try FileManager.default.moveItem(at: destinationURL, to: backupURL)
-                } catch {
-                    try? FileManager.default.removeItem(at: tempURL)
-                    throw error
-                }
-                do {
-                    try FileManager.default.moveItem(at: tempURL, to: destinationURL)
-                    try? FileManager.default.removeItem(at: backupURL)
-                } catch {
-                    try? FileManager.default.moveItem(at: backupURL, to: destinationURL)
-                    try? FileManager.default.removeItem(at: tempURL)
-                    throw error
-                }
+            do { try replaceKeepingOriginal(destinationURL, with: tempURL) }
+            catch {
+                try? FileManager.default.removeItem(at: tempURL)
+                throw error
             }
             if let originalAttributes {
                 var attributesToRestore: [FileAttributeKey: Any] = [:]
@@ -280,6 +259,52 @@ public enum MetadataDoctorEngine: Sendable {
                 if let modDate = originalAttributes[.modificationDate] { attributesToRestore[.modificationDate] = modDate }
                 try? FileManager.default.setAttributes(attributesToRestore, ofItemAtPath: destinationURL.path)
             }
+        }
+    }
+
+    /// Swaps the cleaned file into place and keeps the untouched original recoverable: it goes to the Trash, where
+    /// Put Back restores it beside the cleaned file. Where there is no Trash, it stays beside the file.
+    static func replaceKeepingOriginal(_ originalURL: URL, with newURL: URL) throws {
+        let fileManager = FileManager.default
+        let folder = originalURL.deletingLastPathComponent()
+        let stem = originalURL.deletingPathExtension().lastPathComponent
+        let suffix = originalURL.pathExtension.isEmpty ? "" : "." + originalURL.pathExtension
+        var backupName = "\(stem) (original)\(suffix)"
+        if fileManager.fileExists(atPath: folder.appendingPathComponent(backupName).path) {
+            backupName = "\(stem) (original \(UUID().uuidString.prefix(8)))\(suffix)"
+        }
+        let backupURL = folder.appendingPathComponent(backupName)
+        do {
+            _ = try fileManager.replaceItemAt(originalURL, withItemAt: newURL, backupItemName: backupName,
+                                              options: [.withoutDeletingBackupItem])
+        } catch {
+            // Fallback for mount points where replaceItemAt is unsupported. The original is moved aside first,
+            // so a failed move can be rolled back instead of losing it.
+            if fileManager.fileExists(atPath: originalURL.path) {
+                try fileManager.moveItem(at: originalURL, to: backupURL)
+            } else if !fileManager.fileExists(atPath: backupURL.path) {
+                throw error
+            }
+            do { try fileManager.moveItem(at: newURL, to: originalURL) }
+            catch {
+                try? fileManager.moveItem(at: backupURL, to: originalURL)
+                throw error
+            }
+        }
+        if fileManager.fileExists(atPath: backupURL.path) {
+            try? fileManager.trashItem(at: backupURL, resultingItemURL: nil)
+        }
+    }
+}
+
+public enum MetadataDoctorError: Error, Equatable, LocalizedError {
+    /// The format cannot be copied without writing its pixels again, which would lower its quality.
+    case wouldReencode
+
+    public var errorDescription: String? {
+        switch self {
+        case .wouldReencode:
+            return String(localized: "Keptora can't remove the location from this file without lowering its quality. The file was not changed.")
         }
     }
 }

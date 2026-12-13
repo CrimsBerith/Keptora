@@ -24,9 +24,19 @@ final class MetadataDoctorTests: XCTestCase {
                 kCGImagePropertyGPSLongitudeRef: "E"
             ]
             properties[kCGImagePropertyTIFFDictionary] = [kCGImagePropertyTIFFArtist: "Someone"]
+            properties[kCGImagePropertyExifDictionary] = [kCGImagePropertyExifUserComment: "Note"]
         }
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    /// Fields that are not location and must survive. ImageIO may not write every one into a tiny fixture,
+    /// so tests compare before and after rather than expect a fixed value.
+    private func creditFields(of url: URL) -> [String?] {
+        let props = properties(of: url)
+        let tiff = props?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        let exif = props?[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        return [tiff?[kCGImagePropertyTIFFArtist] as? String, exif?[kCGImagePropertyExifUserComment] as? String]
     }
 
     private func properties(of url: URL) -> [CFString: Any]? {
@@ -34,7 +44,7 @@ final class MetadataDoctorTests: XCTestCase {
         return CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
     }
 
-    func testStripLocationDataRemovesGPSAndArtistInCopy() throws {
+    func testStripLocationDataRemovesGPSButKeepsArtistInCopy() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -42,12 +52,14 @@ final class MetadataDoctorTests: XCTestCase {
         let copy = dir.appendingPathComponent("photo (no location).jpg")
         try makeJPEG(at: source, withGPS: true)
         XCTAssertNotNil(properties(of: source)?[kCGImagePropertyGPSDictionary])
+        let credit = creditFields(of: source)
+        XCTAssertTrue(credit.contains { $0 != nil }, "fixture must carry a credit field")
 
         try MetadataDoctorEngine.stripLocationData(from: source, destinationURL: copy)
 
         XCTAssertNil(properties(of: copy)?[kCGImagePropertyGPSDictionary])
-        let tiff = properties(of: copy)?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
-        XCTAssertNil(tiff?[kCGImagePropertyTIFFArtist])
+        // Only the location goes. Credit fields are not location.
+        XCTAssertEqual(creditFields(of: copy), credit)
         // The original is untouched.
         XCTAssertNotNil(properties(of: source)?[kCGImagePropertyGPSDictionary])
     }
@@ -58,11 +70,36 @@ final class MetadataDoctorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("photo.jpg")
         try makeJPEG(at: file, withGPS: true)
+        let credit = creditFields(of: file)
 
         try MetadataDoctorEngine.stripLocationData(from: file, destinationURL: file)
 
         XCTAssertNil(properties(of: file)?[kCGImagePropertyGPSDictionary])
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["photo.jpg"])
+        XCTAssertEqual(creditFields(of: file), credit)
+        // No temporary file is left. The untouched original goes to the Trash, or stays beside the file
+        // where the volume has no Trash.
+        let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        XCTAssertTrue(names.contains("photo.jpg"))
+        XCTAssertTrue(names.allSatisfy { $0 == "photo.jpg" || $0 == "photo (original).jpg" }, "\(names)")
+    }
+
+    func testReplaceKeepingOriginalLeavesOriginalRecoverable() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("clip.mov")
+        let cleaned = dir.appendingPathComponent(".cleaned.mov")
+        try Data("original".utf8).write(to: file)
+        try Data("cleaned".utf8).write(to: cleaned)
+
+        try MetadataDoctorEngine.replaceKeepingOriginal(file, with: cleaned)
+
+        XCTAssertEqual(try Data(contentsOf: file), Data("cleaned".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cleaned.path))
+        let backup = dir.appendingPathComponent("clip (original).mov")
+        if FileManager.default.fileExists(atPath: backup.path) {
+            XCTAssertEqual(try Data(contentsOf: backup), Data("original".utf8))
+        }
     }
 
     func testInferDateHandlesScreenshotAndWhatsAppNamesAndRejectsInvalidDates() {
