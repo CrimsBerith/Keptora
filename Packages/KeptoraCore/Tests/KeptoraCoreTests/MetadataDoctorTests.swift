@@ -24,9 +24,19 @@ final class MetadataDoctorTests: XCTestCase {
                 kCGImagePropertyGPSLongitudeRef: "E"
             ]
             properties[kCGImagePropertyTIFFDictionary] = [kCGImagePropertyTIFFArtist: "Someone"]
+            properties[kCGImagePropertyExifDictionary] = [kCGImagePropertyExifUserComment: "Note"]
         }
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    /// Fields that are not location and must survive. ImageIO may not write every one into a tiny fixture,
+    /// so tests compare before and after rather than expect a fixed value.
+    private func creditFields(of url: URL) -> [String?] {
+        let props = properties(of: url)
+        let tiff = props?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        let exif = props?[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        return [tiff?[kCGImagePropertyTIFFArtist] as? String, exif?[kCGImagePropertyExifUserComment] as? String]
     }
 
     private func properties(of url: URL) -> [CFString: Any]? {
@@ -42,15 +52,14 @@ final class MetadataDoctorTests: XCTestCase {
         let copy = dir.appendingPathComponent("photo (no location).jpg")
         try makeJPEG(at: source, withGPS: true)
         XCTAssertNotNil(properties(of: source)?[kCGImagePropertyGPSDictionary])
-        let sourceTIFF = properties(of: source)?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
-        XCTAssertEqual(sourceTIFF?[kCGImagePropertyTIFFArtist] as? String, "Someone", "fixture must carry Artist")
+        let credit = creditFields(of: source)
+        XCTAssertTrue(credit.contains { $0 != nil }, "fixture must carry a credit field")
 
         try MetadataDoctorEngine.stripLocationData(from: source, destinationURL: copy)
 
         XCTAssertNil(properties(of: copy)?[kCGImagePropertyGPSDictionary])
         // Only the location goes. Credit fields are not location.
-        let tiff = properties(of: copy)?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
-        XCTAssertEqual(tiff?[kCGImagePropertyTIFFArtist] as? String, "Someone")
+        XCTAssertEqual(creditFields(of: copy), credit)
         // The original is untouched.
         XCTAssertNotNil(properties(of: source)?[kCGImagePropertyGPSDictionary])
     }
@@ -61,12 +70,12 @@ final class MetadataDoctorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("photo.jpg")
         try makeJPEG(at: file, withGPS: true)
+        let credit = creditFields(of: file)
 
         try MetadataDoctorEngine.stripLocationData(from: file, destinationURL: file)
 
         XCTAssertNil(properties(of: file)?[kCGImagePropertyGPSDictionary])
-        let tiff = properties(of: file)?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
-        XCTAssertEqual(tiff?[kCGImagePropertyTIFFArtist] as? String, "Someone")
+        XCTAssertEqual(creditFields(of: file), credit)
         // No temporary file is left. The untouched original goes to the Trash, or stays beside the file
         // where the volume has no Trash.
         let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
