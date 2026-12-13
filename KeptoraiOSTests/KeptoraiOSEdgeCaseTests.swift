@@ -366,6 +366,36 @@ final class KeptoraiOSEdgeCaseTests: XCTestCase {
         XCTAssertEqual(store.similarityGroups.first?.strength, .verySimilar)
     }
 
+    func testCatalogueChangeDeselectsCopiesWhoseKeptItemChanged() {
+        let defaults = UserDefaults.standard, key = "Keptora.ManualSelection.unified.iOS", saved = defaults.object(forKey: key)
+        defer { if let saved { defaults.set(saved, forKey: key) } else { defaults.removeObject(forKey: key) } }
+        let store = MobileKeptoraStore(), ns = UUID().uuidString
+        let a = photo(ns + "a"), b = photo(ns + "b"), c = photo(ns + "c"), d = photo(ns + "d")
+        store.replaceAssetsForTesting([a, b, c, d]); store.decisions = LibraryReviewDecisions()
+        store.exactGroups = [UniversalExactGroup(digest: ns + "ab", assets: [a, b], keeperID: a.id),
+                             UniversalExactGroup(digest: ns + "cd", assets: [c, d], keeperID: c.id)]
+        store.selectedLibraryIDs = [b.id, d.id]
+        // The kept `a` left the library, so `b` may now be the only copy. `d` changed but its kept `c` is still there.
+        store.keepResults(for: [b.id, c.id])
+        XCTAssertEqual(store.selectedLibraryIDs, [d.id])
+    }
+
+    func testBulkSelectInGroupCollectionLeavesKeptItems() {
+        let defaults = UserDefaults.standard, key = "Keptora.ManualSelection.unified.iOS", saved = defaults.object(forKey: key)
+        defer { if let saved { defaults.set(saved, forKey: key) } else { defaults.removeObject(forKey: key) } }
+        let store = MobileKeptoraStore(), ns = UUID().uuidString
+        let keeper = photo(ns + "keeper"), copy = photo(ns + "copy")
+        store.replaceAssetsForTesting([keeper, copy]); store.decisions = LibraryReviewDecisions()
+        store.exactGroups = [UniversalExactGroup(digest: ns, assets: [keeper, copy], keeperID: keeper.id)]
+        store.openCollection([keeper, copy], title: "Duplicates", kind: "Duplicates & Similar Photos")
+        XCTAssertTrue(store.bulkSelectLibraryItems([keeper, copy], isUnlocked: true))
+        XCTAssertEqual(store.selectedLibraryIDs, [copy.id])
+        store.selectedLibraryIDs = []
+        store.openCollection([keeper, copy], title: "Live Photos", kind: "Live Photos")
+        XCTAssertTrue(store.bulkSelectLibraryItems([keeper, copy], isUnlocked: true))
+        XCTAssertEqual(store.selectedLibraryIDs, [keeper.id, copy.id])
+    }
+
     func testRepeatedKeeperAndProtectionActionsPreserveLastMeaningfulUndo() {
         let store = MobileKeptoraStore(), namespace = UUID().uuidString
         let a = UniversalMediaAsset(id: namespace + "a", sourceID: "test", reference: .photoLibrary(localIdentifier: namespace + "a"), displayName: "a.jpg", mediaKind: .image)

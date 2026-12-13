@@ -230,6 +230,16 @@ final class LibrarySessionInfrastructureTests: XCTestCase {
         let prepared = try await preflight.prepare([asset], adapter: source, reviewedFingerprints: [asset.id: .init(digest: "current", byteCount: 10)])
         XCTAssertEqual(prepared.first?.expectedDigest, "current")
     }
+    func testCleanupAcceptsUnhashedSingletonButStillRejectsSizeChange() async throws {
+        let asset = item("a"), source = FixedDigestSource()
+        let preflight = LibraryCleanupPreflight(validate: { _ in })
+        let prepared = try await preflight.prepare([asset], adapter: source, reviewedFingerprints: [asset.id: .init(digest: "unique:a", byteCount: 10)])
+        XCTAssertEqual(prepared.first?.expectedDigest, "current")
+        do {
+            _ = try await preflight.prepare([asset], adapter: source, reviewedFingerprints: [asset.id: .init(digest: "unique:a", byteCount: 11)])
+            XCTFail("A singleton whose size changed since review must need a new review")
+        } catch UnifiedLibraryError.selectionChanged { }
+    }
     func testMeasuredQualityKeeperSurvivesDefaultPolicyButExplicitIntentWins() {
         let sharp = item("sharp", bytes: 10), blurry = item("blurry", bytes: 1_000)
         let quality = [sharp.id: QualityAssessment(state: .evaluated, findings: [], detailScore: 95, exposureScore: 90),
