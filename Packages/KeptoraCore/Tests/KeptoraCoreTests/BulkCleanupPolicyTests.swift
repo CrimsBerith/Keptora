@@ -128,6 +128,20 @@ final class BulkCleanupPolicyTests: XCTestCase {
 
         XCTAssertEqual(LibraryReviewDecisions().suggestedCandidates(groups).map(\.id), [copy.id])
     }
+    func testRemovalReportsCopiesWhoseKeptItemIsGone() {
+        let keeper = item("keeper"), copy = item("copy"), other = item("other-keeper"), otherCopy = item("other-copy")
+        let groups = LibraryReviewGroup.combined(exact: [
+            UniversalExactGroup(digest: "a", assets: [keeper, copy], keeperID: keeper.id),
+            UniversalExactGroup(digest: "b", assets: [other, otherCopy], keeperID: other.id)
+        ], similar: [])
+        let decisions = LibraryReviewDecisions()
+        let gone: Set<String> = [keeper.id]
+        XCTAssertEqual(decisions.copiesWithoutKeptItem(in: groups, removing: [copy.id, otherCopy.id],
+                                                       isAvailable: { !gone.contains($0.id) }), [copy.id])
+        // Removing the kept item too is the person's own choice.
+        XCTAssertTrue(decisions.copiesWithoutKeptItem(in: groups, removing: [copy.id, keeper.id],
+                                                      isAvailable: { !gone.contains($0.id) }).isEmpty)
+    }
     func testUserKeeperAndProtectionControlSuggestions() {
         let assets = [item("a"), item("b"), item("c")]
         let group = LibraryReviewGroup.combined(exact: [UniversalExactGroup(digest: "same", assets: assets, keeperID: "a")], similar: [])[0]

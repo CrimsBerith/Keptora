@@ -349,6 +349,21 @@ public struct LibraryReviewDecisions: Codable, Equatable, Sendable {
         return (exactSuggestions(groups) + similarSuggestions(groups) + burstSuggestions(groups))
             .filter { seen.insert($0.id).inserted }
     }
+    /// Items about to be removed whose group's kept item is gone, so they may be the last copy.
+    /// A group whose kept item is itself being removed is the person's own choice and is not reported.
+    public func copiesWithoutKeptItem(in groups: [LibraryReviewGroup], removing ids: Set<String>,
+                                      isAvailable: (UniversalMediaAsset) -> Bool) -> Set<String> {
+        var orphaned = Set<String>()
+        for group in groups {
+            let removed = group.assets.lazy.map(\.id).filter { ids.contains($0) }
+            guard !removed.isEmpty else { continue }
+            let keeperID = keeper(in: group)
+            guard !ids.contains(keeperID) else { continue }
+            if let keeper = group.assets.first(where: { $0.id == keeperID }), isAvailable(keeper) { continue }
+            orphaned.formUnion(removed)
+        }
+        return orphaned
+    }
 }
 
 public struct LibraryReviewBlock: Identifiable, Sendable {
