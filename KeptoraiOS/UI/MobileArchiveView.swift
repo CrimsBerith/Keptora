@@ -1213,9 +1213,16 @@ struct MobileLibraryView: View {
     }
 
     private var selectListButton: some View {
-        Button { store.selectLibraryItems(visible) } label: { Text(L10n.format("Select This List (%lld)", visible.count)) }
+        Button { bulkSelect(visible) } label: { Text(L10n.format("Select This List (%lld)", visible.count)) }
             .buttonStyle(.glass)
-            .disabled(visible.isEmpty || store.isCleaningUp).accessibilityIdentifier("archive.selectAll")
+            // Until the filtered projection is rebuilt, `visible` still holds the previous, wider list.
+            .disabled(visible.isEmpty || store.isCleaningUp || !isProjectionFilterCurrent).accessibilityIdentifier("archive.selectAll")
+    }
+
+    private func bulkSelect(_ items: [UniversalMediaAsset]) {
+        if !store.bulkSelectLibraryItems(items, isUnlocked: purchase.isUnlocked) {
+            store.requireProUnlock { _ = store.bulkSelectLibraryItems(items, isUnlocked: purchase.isUnlocked) }
+        }
     }
 
     private var activeFilterChips: some View {
@@ -1399,7 +1406,7 @@ struct MobileLibraryView: View {
     @ViewBuilder private func sectionHeaderContents(_ section: MobileGallerySection) -> some View {
         Text(section.date == .distantFuture ? L10n.tr(filterCriteria.largestFirst || store.libraryCollectionSortBySize ? "Largest First" : "All Items") : section.date == .distantPast ? L10n.tr("Date unknown") : (filterCriteria.grouping == 1 ? section.date.formatted(Date.FormatStyle(date: .complete, time: .omitted, locale: L10n.currentLocale)) : section.date.formatted(.dateTime.locale(L10n.currentLocale).month(.wide).year())))
             .font(.headline)
-        Button(section.date == .distantFuture ? "Select All in This View" : filterCriteria.grouping == 1 ? "Select Day" : "Select Month") { store.selectLibraryItems(section.assets) }
+        Button(section.date == .distantFuture ? "Select All in This View" : filterCriteria.grouping == 1 ? "Select Day" : "Select Month") { bulkSelect(section.assets) }
             .buttonStyle(MobileSleekActionButtonStyle(tint: MobileKeptoraDesign.accent))
     }
 

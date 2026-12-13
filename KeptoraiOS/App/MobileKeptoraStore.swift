@@ -869,6 +869,17 @@ final class MobileKeptoraStore: ObservableObject {
     func selectLibraryItems(_ items: [UniversalMediaAsset]) {
         replaceLibrarySelection(selectedLibraryIDs.union(items.map(\.id)))
     }
+    /// Collections built from review groups list every group member, suggested keepers included.
+    var isReviewGroupCollection: Bool {
+        libraryCollectionKind == "Duplicates & Similar Photos" || libraryCollectionKind == "Rapid Bursts"
+    }
+    /// Bulk selection from the gallery. Inside a review-group collection only suggested copies are added, so a
+    /// keeper is never swept in with its copies, and the free review allowance applies as for other suggestions.
+    @discardableResult
+    func bulkSelectLibraryItems(_ items: [UniversalMediaAsset], isUnlocked: Bool) -> Bool {
+        guard isReviewGroupCollection else { selectLibraryItems(items); return true }
+        return selectAllSuggestions(isUnlocked: isUnlocked, visibleIDs: Set(items.map(\.id)))
+    }
     func replaceLibrarySelection(_ ids: Set<String>) {
         let permitted = ids.subtracting(decisions.protectedIDs)
         guard !isCleaningUp, permitted != selectedLibraryIDs else { return }
@@ -1039,6 +1050,15 @@ final class MobileKeptoraStore: ObservableObject {
     func keepResults(for unchangedIDs: Set<String>) {
         let current = Dictionary(assets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         func valid(_ items: [UniversalMediaAsset]) -> Bool { items.allSatisfy { unchangedIDs.contains($0.id) } }
+        // A copy picked from a group was safe to remove only because that group kept another item. When the kept
+        // item changed or left the library (for example, deleted on another device), the copy may now be the only
+        // one left, so it must not stay selected on the strength of a group that no longer exists.
+        let orphanedCopyIDs = Set(reviewGroups.filter { !valid($0.assets) }.flatMap { group -> [String] in
+            let keeper = decisions.keeper(in: group)
+            return unchangedIDs.contains(keeper) ? [] : group.assets.map(\.id).filter { $0 != keeper }
+        })
+        let staleSelection = selectedLibraryIDs.intersection(orphanedCopyIDs)
+        if !staleSelection.isEmpty { replaceLibrarySelection(selectedLibraryIDs.subtracting(staleSelection)) }
         exactGroups = exactGroups.filter { valid($0.assets) }.map {
             UniversalExactGroup(digest: $0.digest, assets: $0.assets.map { current[$0.id] ?? $0 }, keeperID: $0.keeperID)
         }

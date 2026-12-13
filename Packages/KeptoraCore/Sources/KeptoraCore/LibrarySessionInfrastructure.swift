@@ -426,7 +426,7 @@ public actor LibraryCleanupPreflight {
             try Task.checkCancellation(); try validate([asset])
             let hash = try await adapter.exactFingerprint(for: asset, allowNetwork: false, progress: { _ in /* not reported */ })
             try validate([asset])
-            if let reviewed = reviewedFingerprints[asset.id], hash != reviewed { throw UnifiedLibraryError.selectionChanged }
+            if let reviewed = reviewedFingerprints[asset.id], !hash.matchesReviewed(reviewed) { throw UnifiedLibraryError.selectionChanged }
             result.append((asset, hash.digest))
         }
         try validate(assets)

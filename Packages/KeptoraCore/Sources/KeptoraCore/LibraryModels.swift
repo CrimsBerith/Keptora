@@ -200,6 +200,17 @@ public struct UniversalExactFingerprint: Hashable, Codable, Sendable {
         self.digest = digest
         self.byteCount = byteCount
     }
+
+    /// Exact grouping records "unique:<id>" for items with no same-size partner instead of hashing them.
+    /// Such a value names no content, so it cannot be compared with a measured digest.
+    public static let unmeasuredPrefix = "unique:"
+    public var isUnmeasured: Bool { digest.hasPrefix(Self.unmeasuredPrefix) }
+
+    /// Whether a fresh measurement still matches what was reviewed. A placeholder can only vouch for the size it recorded.
+    public func matchesReviewed(_ reviewed: UniversalExactFingerprint) -> Bool {
+        guard reviewed.isUnmeasured else { return self == reviewed }
+        return reviewed.byteCount <= 0 || byteCount <= 0 || reviewed.byteCount == byteCount
+    }
 }
 
 public enum UniversalKeeperPolicy: Sendable {
