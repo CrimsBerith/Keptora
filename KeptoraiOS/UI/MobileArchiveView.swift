@@ -9,6 +9,8 @@ struct MobileLibraryFilterCriteria: Equatable, Sendable {
     var media: Int = 0 // 0: All, 1: Photos, 2: Videos
     var albumID: String = ""
     var favouritesOnly: Bool = false
+    /// Photos the person hid in the Photos app stay out of the grid until they choose to show them.
+    var showHidden: Bool = false
     var oldestFirst: Bool = false
     var largestFirst: Bool = false
     var grouping: Int = 2 // 0: All Items, 1: Day, 2: Month
@@ -23,6 +25,7 @@ struct MobileLibraryFilterCriteria: Equatable, Sendable {
         if media != 0 { count += 1 }
         if !albumID.isEmpty { count += 1 }
         if favouritesOnly { count += 1 }
+        if showHidden { count += 1 }
         if dateRangeEnabled { count += 1 }
         if largestFirst { count += 1 }
         if oldestFirst { count += 1 }
@@ -38,6 +41,7 @@ struct MobileLibraryFilterCriteria: Equatable, Sendable {
         media = 0
         albumID = ""
         favouritesOnly = false
+        showHidden = false
         oldestFirst = false
         largestFirst = false
         grouping = 2
@@ -122,6 +126,7 @@ enum MobileGalleryProjectionBuilder {
                 criteria.media == 0 || (criteria.media == 1 ? asset.mediaKind == .image : asset.mediaKind == .video),
                 criteria.albumID.isEmpty || asset.context?.albums.contains(where: { $0.id == criteria.albumID }) == true,
                 !criteria.favouritesOnly || asset.isFavorite,
+                criteria.showHidden || !asset.isHidden,
                 collectionContains(asset, ids: input.collectionIDs, kind: input.collectionKind),
                 dateMatches(asset, lower: lowerDate, upper: upperDate),
                 input.search.isEmpty || SmartLibrarySearchMatcher.matches(asset: asset, query: input.search)
@@ -427,6 +432,15 @@ struct MobileLibraryFilterSheet: View {
 
                 Section(header: Text(L10n.tr("Options"))) {
                     Toggle("Favorites Only", isOn: $draft.favouritesOnly)
+                    Toggle(isOn: $draft.showHidden) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Show Hidden Photos")
+                            Text(L10n.tr("Photos you hid in the Photos app. They are never suggested for removal."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("filter.showHidden")
                     Toggle(isOn: $draft.smartOrder) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Keep Related Shots Together")
@@ -1245,6 +1259,11 @@ struct MobileLibraryView: View {
             if filterCriteria.favouritesOnly {
                 filterChip(L10n.tr("Favorites Only"), id: "favorites") {
                     filterCriteria.favouritesOnly = false
+                }
+            }
+            if filterCriteria.showHidden {
+                filterChip(L10n.tr("Hidden Photos"), id: "hidden") {
+                    filterCriteria.showHidden = false
                 }
             }
             if filterCriteria.dateRangeEnabled {

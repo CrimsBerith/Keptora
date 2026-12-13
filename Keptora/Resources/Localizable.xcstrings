@@ -5112,6 +5112,35 @@
         }
       }
     },
+    "Hidden Photos" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausgeblendete Fotos"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hidden Photos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photos masquées"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gizli Fotoğraflar"
+          }
+        }
+      }
+    },
     "High Dynamic Range" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -9275,6 +9304,35 @@
         }
       }
     },
+    "Photos you hid in the Photos app. They are never suggested for removal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos, die Sie in der Fotos-App ausgeblendet haben. Sie werden nie zum Entfernen vorgeschlagen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photos you hid in the Photos app. They are never suggested for removal."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les photos que vous avez masquées dans l’app Photos. Elles ne sont jamais proposées à la suppression."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotoğraflar uygulamasında gizlediğiniz fotoğraflar. Silinmek üzere hiçbir zaman önerilmezler."
+          }
+        }
+      }
+    },
     "Photos: %lld · Videos: %lld" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13228,6 +13286,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "En Net Odak"
+          }
+        }
+      }
+    },
+    "Show Hidden Photos" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausgeblendete Fotos anzeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Hidden Photos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher les photos masquées"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gizli Fotoğrafları Göster"
           }
         }
       }
