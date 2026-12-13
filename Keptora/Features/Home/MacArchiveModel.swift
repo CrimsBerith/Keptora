@@ -804,6 +804,15 @@ final class MacArchiveModel: ObservableObject {
                 let valid = LibraryCatalogueReconciliation.unchangedIDs(current: catalogue, previous: previousAssets)
                 let changed = Set(catalogue.map(\.id)) != Set(previousAssets.map(\.id)) || valid.count != catalogue.count
                 assets = catalogue; reconcileSelection(previousSelection: previous)
+                // A copy picked from a group was safe to remove only because that group kept another item. When the
+                // kept item changed or left, the copy may be the last one, so it must not stay selected.
+                let orphanedCopyIDs = Set(LibraryReviewGroup.combined(exact: exact, similar: similar + similarVideos, bursts: burstGroups)
+                    .filter { !$0.assets.allSatisfy { valid.contains($0.id) } }
+                    .flatMap { group -> [String] in
+                        let keeper = decisions.keeper(in: group)
+                        return valid.contains(keeper) ? [] : group.assets.map(\.id).filter { $0 != keeper }
+                    })
+                if canEditLibrary, !selection.isDisjoint(with: orphanedCopyIDs) { selection.subtract(orphanedCopyIDs) }
                 exact.removeAll { !$0.assets.allSatisfy { valid.contains($0.id) } }
                 similar.removeAll { !$0.assets.allSatisfy { valid.contains($0.id) } }
                 similarVideos.removeAll { !$0.assets.allSatisfy { valid.contains($0.id) } }

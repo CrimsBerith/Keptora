@@ -934,8 +934,11 @@ final class MobileKeptoraStore: ObservableObject {
         if selectedLibraryIDs.isEmpty {
             if let defaultsIDs = UserDefaults.standard.stringArray(forKey: librarySelectionKey), !defaultsIDs.isEmpty {
                 selectedLibraryIDs = Set(defaultsIDs)
-            } else if !hasUserDefaultsOverride, let repoIDs = try? await selectionIDsRepository?.load().value {
+            } else if !hasUserDefaultsOverride, let repository = selectionIDsRepository, let repoIDs = try? await repository.load().value {
                 selectedLibraryIDs = Set(repoIDs)
+                // Loading resumes the repository at last session's write counter. Saves from this session must count
+                // past it, or every change is dropped as stale and the old selection comes back on the next launch.
+                selectionSequence = max(selectionSequence, await repository.nextSequence() - 1)
             } else if !hasUserDefaultsOverride, UserDefaults.standard.object(forKey: librarySelectionKey) == nil {
                 selectedLibraryIDs.formUnion(UserDefaults.standard.stringArray(forKey: "Keptora.ManualSelection.photos") ?? [])
                 for url in folderScopes.values {

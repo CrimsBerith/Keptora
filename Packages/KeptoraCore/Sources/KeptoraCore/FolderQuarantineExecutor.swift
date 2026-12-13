@@ -53,6 +53,11 @@ public actor FolderQuarantineExecutor {
                   paths.insert(originalURL.standardizedFileURL.path).inserted else {
                 throw UniversalScanError.cleanupNotPermitted("Keptora blocked an item outside the selected source.")
             }
+            // A move to another volume is a copy followed by deleting the source, so the source would be gone before
+            // the quarantined bytes are checked. Only same-volume renames are allowed.
+            guard let rootVolume = Self.volumeNumber(of: root), Self.volumeNumber(of: originalURL) == rootVolume else {
+                throw UniversalScanError.cleanupNotPermitted("Keptora blocked an item outside the selected source.")
+            }
             try validateReviewed([selection.asset])
             let rev = LibraryFileRevision.capture(at: originalURL)
             let fresh = try await StreamingSHA256.file(at: originalURL, progress: { _ in /* not reported */ })
@@ -325,6 +330,11 @@ public actor FolderQuarantineExecutor {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONEncoder().encode(record).write(to: directory.appendingPathComponent("recovery.json"), options: .atomic)
     }
+    static func volumeNumber(of url: URL) -> UInt64? {
+        guard let value = try? FileManager.default.attributesOfItem(atPath: url.path)[.systemNumber] else { return nil }
+        return (value as? NSNumber)?.uint64Value ?? (value as? UInt64) ?? (value as? Int).map(UInt64.init)
+    }
+
     private func validateReviewed(_ assets: [UniversalMediaAsset]) throws {
         do { try LibraryRevisionValidator.validate(assets) }
         catch UnifiedLibraryError.selectionChanged {

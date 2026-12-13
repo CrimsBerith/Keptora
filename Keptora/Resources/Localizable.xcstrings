@@ -5988,6 +5988,35 @@
         }
       }
     },
+    "Keptora can't remove the location from this file without lowering its quality. The file was not changed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keptora kann den Standort nicht aus dieser Datei entfernen, ohne ihre Qualität zu verringern. Die Datei wurde nicht geändert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keptora can't remove the location from this file without lowering its quality. The file was not changed."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keptora ne peut pas retirer la localisation de ce fichier sans en réduire la qualité. Le fichier n’a pas été modifié."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keptora bu dosyadaki konumu kalitesini düşürmeden kaldıramıyor. Dosya değiştirilmedi."
+          }
+        }
+      }
+    },
     "Keptora could not access this folder." : {
       "localizations" : {
         "de" : {

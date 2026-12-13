@@ -34,7 +34,7 @@ final class MetadataDoctorTests: XCTestCase {
         return CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
     }
 
-    func testStripLocationDataRemovesGPSAndArtistInCopy() throws {
+    func testStripLocationDataRemovesGPSButKeepsArtistInCopy() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -46,8 +46,9 @@ final class MetadataDoctorTests: XCTestCase {
         try MetadataDoctorEngine.stripLocationData(from: source, destinationURL: copy)
 
         XCTAssertNil(properties(of: copy)?[kCGImagePropertyGPSDictionary])
+        // Only the location goes. Credit fields are not location.
         let tiff = properties(of: copy)?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
-        XCTAssertNil(tiff?[kCGImagePropertyTIFFArtist])
+        XCTAssertEqual(tiff?[kCGImagePropertyTIFFArtist] as? String, "Someone")
         // The original is untouched.
         XCTAssertNotNil(properties(of: source)?[kCGImagePropertyGPSDictionary])
     }
@@ -62,7 +63,32 @@ final class MetadataDoctorTests: XCTestCase {
         try MetadataDoctorEngine.stripLocationData(from: file, destinationURL: file)
 
         XCTAssertNil(properties(of: file)?[kCGImagePropertyGPSDictionary])
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["photo.jpg"])
+        let tiff = properties(of: file)?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        XCTAssertEqual(tiff?[kCGImagePropertyTIFFArtist] as? String, "Someone")
+        // No temporary file is left. The untouched original goes to the Trash, or stays beside the file
+        // where the volume has no Trash.
+        let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        XCTAssertTrue(names.contains("photo.jpg"))
+        XCTAssertTrue(names.allSatisfy { $0 == "photo.jpg" || $0 == "photo (original).jpg" }, "\(names)")
+    }
+
+    func testReplaceKeepingOriginalLeavesOriginalRecoverable() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("clip.mov")
+        let cleaned = dir.appendingPathComponent(".cleaned.mov")
+        try Data("original".utf8).write(to: file)
+        try Data("cleaned".utf8).write(to: cleaned)
+
+        try MetadataDoctorEngine.replaceKeepingOriginal(file, with: cleaned)
+
+        XCTAssertEqual(try Data(contentsOf: file), Data("cleaned".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cleaned.path))
+        let backup = dir.appendingPathComponent("clip (original).mov")
+        if FileManager.default.fileExists(atPath: backup.path) {
+            XCTAssertEqual(try Data(contentsOf: backup), Data("original".utf8))
+        }
     }
 
     func testInferDateHandlesScreenshotAndWhatsAppNamesAndRejectsInvalidDates() {
