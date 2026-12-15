@@ -176,3 +176,67 @@ It notes test-quality gaps (non-hermetic UserDefaults/cache use, missing StoreKi
 ### Source limitations
 
 This attached report is a code-review snapshot from 14 December, not proof that each item remains present on the current branch. Re-check every finding against the current commit before changing code; reproduce probable findings; add regression tests; then run Xcode builds, iPhone/Mac UI tests and physical-device checks. The report's six passing Python validators do not establish that Swift code builds or native tests pass.
+
+
+## Progress check against pending code PR #44 (15 December 2026)
+
+PR #44 (`claude/full-scan-fixes-1215`, head `b343fbb05bb8aadaf9b4259a6f7433be3872f60e`) is still a **draft PR against main**. Its description states that the December review findings are addressed except for its explicit “Not changed” list. The following are therefore **proposed in the pending branch, not yet part of main or release-accepted**.
+
+### Source findings with implementation evidence spot-checked
+
+| PDF finding | PR #44 implementation/status | Evidence checked |
+|---|---|---|
+| Y1 — Time-only burst grouping | Time alone no longer creates a burst. Members must share camera burst ID or be joined by visual-match evidence. | `BurstSequenceAnalyzer.swift`; `BulkCleanupPolicyTests.swift` tests time-only exclusion and explicit evidence |
+| Y2 — Flaky iOS main-actor timing test | `ContinuousClock` used; first setup samples excluded; test no longer runs twice in both standard and optimized test steps. | `KeptoraiOSTests.swift`; workflow diff |
+| Y3 — Public App Review contact | Current tracked contact fields are replaced with local/untracked input placeholders. **Git history still contains the old values**, as PR #44 itself notes. | `.gitignore`, release templates, PR #44 “Not changed” |
+| O1 — Hidden item selected as keeper | Hidden item receives a small score penalty, so the visible copy stays keeper; regression test asserts this. | `LibraryModels.swift`; `BulkCleanupPolicyTests.swift` |
+| O2 — Live Photo paired-video ordering | Still image is checked/processed first; when it cannot be copied without re-encoding, the paired movie is left untouched. | `MetadataDoctorEngine.swift` |
+| O3 — Photos metadata-only date bumps | PR description states the revision check tolerates metadata-only date changes. | PR #44 description |
+| O4 — Photos hash timeout scope | Image/video Photos requests have per-request stall limits; file hashing after a local resource is returned is not cut off by the old whole-hash deadline. | `PhotoLibrarySourceAdapter.swift` |
+| O5 — iCloud Drive fixed 30-second wait | Wait now monitors progress and scales the total cap by file size (bounded to one hour). | `FolderSourceAdapter.swift` |
+| O6 — Overlapping scan sessions | PR description states stale scan batches are dropped using session/generation checks. | PR #44 description |
+| O7 — Restore stuck on a file already restored | Restore skips an item already back at its original path; a regression test covers a file edited after an earlier partial restore. | `FolderQuarantineExecutor.swift`; `KeptoraCoreTests.swift` |
+| O9 — One unreadable recovery folder fails full iPhone load | Recovery catalogue errors are isolated per connected folder and surfaced as an issue instead of aborting the entire load. | `MobileKeptoraStore.swift` |
+| O11 — Duplicate month headers / inconsistent order | A shared gallery date-order function is used by catalogue load and scan result paths. | `MobileKeptoraStore.swift` |
+| O17 — Inaccurate Pro “unlimited cleanup” claim | PR description says the badge now accurately describes the entitlement; it no longer promises unrelated unlimited tools. | PR #44 description |
+| O19 — Release command logs hidden | Workflow now uploads bounded logs and tails them on failure. | `apple-validation.yml`, `Scripts/run_bounded.py` changed in PR #44 |
+| O20 — Random simulator selection | PR description states the simulator selection is made predictable. | PR #44 description |
+| O22 — Missing plural for group item count | Four-language plural variants are present in the string catalog. | `Localizable.xcstrings` |
+
+PR #44 also describes changes for O8, O10, O12–O16 and O18 (unavailable folder visibility, gallery reload/cell behavior, keeper-safe Cmd-A, scroll position, unavailable Mac sources, window lifecycle, location privacy confirmation, accurate folder drag/drop). These are recorded as **PR-description coverage**; they still need the native test/device acceptance gate.
+
+### Explicitly unresolved or owner-decision items
+
+PR #44 explicitly lists the following as not changed:
+- Old sensitive contact values remain in **Git history** even though the current tree has local-only templates. A history rewrite is a separate, potentially disruptive action and has not been attempted.
+- The legal name in the privacy policy.
+- Whether “Worth Reviewing” and Screenshots bulk selection should be Pro-gated on iOS.
+- Whether Mac should offer a partial free allowance.
+- Whether closing the last window should quit the Mac app.
+- DE/FR App Store metadata.
+- Repo cleanup of agent files and old drafts.
+- Incremental PhotoKit change handling (currently debounced, not incremental).
+- Streaming Photos hashing and the coarse-hash prefilter.
+
+These are not silently marked resolved. Product/owner decisions stay separate from code defects.
+
+### Latest native validation status observed
+
+For PR #44 workflow run `49563873461`:
+- `portable-core`: success.
+- `visual-assets`: success.
+- `native-mac`: in progress at the latest check.
+- `native-ios`: cancelled in that attempt.
+
+An earlier run on commit `169ad102` failed one iOS UI assertion in `testVerySimilarKeeperAndSelectOthersWorkInsideGallery`. The log shows the failure occurred in the older test expectation that the review bar should disappear after one Undo. The latest PR #44 source updates this test to expect the new two-step Undo contract (selection is undone first; the user's keeper choice remains; a second Undo clears it). The revised assertion still needs a fresh iOS run.
+
+Workflow: https://github.com/CrimsBerith/Keptora/actions/runs/49563873461  
+PR: https://github.com/CrimsBerith/Keptora/pull/44
+
+### Gate before closing this phase
+
+- [ ] Re-run the latest iOS native workflow for PR #44 and inspect the result bundle.
+- [ ] Confirm the currently running Mac native workflow completes successfully.
+- [ ] Confirm all visual-asset and portable-core jobs remain green on the final PR head.
+- [ ] Review the updated iPhone and Mac screenshot attachments against current UI.
+- [ ] Do not mark native acceptance or the 14 December audit fully closed until those gates pass.
