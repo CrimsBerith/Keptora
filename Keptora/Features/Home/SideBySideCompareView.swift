@@ -13,7 +13,8 @@ struct SideBySideCompareView: View {
     @State private var zoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
     @State private var committedPanOffset: CGSize = .zero
-    @State private var isSynchronizedZoom: Bool = true
+    /// Like the preview sheet, full-size previews are downloaded from iCloud only after the person asks.
+    @State private var previewNetwork = false
 
     enum Pane {
         case left, right
@@ -125,6 +126,11 @@ struct SideBySideCompareView: View {
             }
             .controlSize(.small)
 
+            if !previewNetwork, [leftAsset, rightAsset].contains(where: { asset in asset.map { Self.mayNeedDownload($0) } ?? false }) {
+                Button("Download Preview from iCloud") { previewNetwork = true }
+                    .controlSize(.regular)
+            }
+
             if assets.count > 1 {
                 Button {
                     let temp = leftIndex
@@ -216,15 +222,16 @@ struct SideBySideCompareView: View {
             }
 
             GeometryReader { geo in
-                MacPhotosThumbnail(asset: asset, pixelSize: 1600, fit: true, allowNetwork: true)
-                    .scaleEffect(isSynchronizedZoom ? zoomScale : 1.0)
-                    .offset(isSynchronizedZoom ? panOffset : .zero)
+                // Both panes share one zoom and pan, so the same detail lines up side by side.
+                MacPhotosThumbnail(asset: asset, pixelSize: 1600, fit: true, allowNetwork: previewNetwork)
+                    .scaleEffect(zoomScale)
+                    .offset(panOffset)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
                     .gesture(
                         DragGesture()
                             .onChanged { value in
-                                if isSynchronizedZoom && zoomScale > 1.0 {
+                                if zoomScale > 1.0 {
                                     panOffset = CGSize(
                                         width: committedPanOffset.width + value.translation.width,
                                         height: committedPanOffset.height + value.translation.height
@@ -232,7 +239,7 @@ struct SideBySideCompareView: View {
                                 }
                             }
                             .onEnded { value in
-                                if isSynchronizedZoom && zoomScale > 1.0 {
+                                if zoomScale > 1.0 {
                                     committedPanOffset = CGSize(
                                         width: committedPanOffset.width + value.translation.width,
                                         height: committedPanOffset.height + value.translation.height
@@ -256,6 +263,8 @@ struct SideBySideCompareView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(KeptoraDesign.mintFill)
+                // Same rule as the gallery: keep choices wait until the scan has finished.
+                .disabled(archive.analyzing || archive.busy || !archive.canEditLibrary)
 
                 Button {
                     archive.toggleSelection(asset)
@@ -263,10 +272,17 @@ struct SideBySideCompareView: View {
                     Text(archive.selection.contains(asset.id) ? LocalizedStringKey("Deselect") : LocalizedStringKey("Select for Removal"))
                 }
                 .buttonStyle(.bordered)
+                .disabled(archive.busy || !archive.canEditLibrary)
             }
             .padding(.bottom, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    nonisolated private static func mayNeedDownload(_ asset: UniversalMediaAsset) -> Bool {
+        if asset.requiresNetwork { return true }
+        if case .photoLibrary = asset.reference { return true }
+        return false
     }
 
     private func metadataCard(for asset: UniversalMediaAsset, other: UniversalMediaAsset?, isLeft: Bool) -> some View {

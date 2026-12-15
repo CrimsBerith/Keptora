@@ -18,6 +18,9 @@ struct MacPhotosThumbnail: View {
     @State private var finished = false
     private static let cachingManager = PHCachingImageManager()
     static func clearPhotoKitCache() { cachingManager.stopCachingImagesForAllAssets() }
+    /// Full-size previews (inspector, compare) have their own small cache so a few of them can't push
+    /// hundreds of grid thumbnails out.
+    private var cache: MacArchiveThumbnailCache { pixelSize > 512 ? .large : .shared }
     private var cacheKey: String { "\(asset.id)|\(asset.modificationDate?.timeIntervalSince1970 ?? asset.creationDate?.timeIntervalSince1970 ?? 0)|\(asset.fileRevision?.changeToken ?? "")|\(pixelSize)|\(fit)|\(allowNetwork)" }
     var body: some View {
         // The flexible background sets the size; a filled image in an overlay can't widen the cell past its column.
@@ -31,7 +34,7 @@ struct MacPhotosThumbnail: View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .clipped()
         .task(id: cacheKey) {
-            if let cached = MacArchiveThumbnailCache.shared.get(cacheKey) {
+            if let cached = cache.get(cacheKey) {
                 self.image = cached
                 self.finished = true
                 return
@@ -44,20 +47,28 @@ struct MacPhotosThumbnail: View {
         defer {
             if !Task.isCancelled {
                 finished = true
-                if let image { MacArchiveThumbnailCache.shared.store(image, key: cacheKey) }
+                if let image { cache.store(image, key: cacheKey) }
             }
         }
-        if let cached = MacArchiveThumbnailCache.shared.get(cacheKey) { image = cached; return }
+        if let cached = cache.get(cacheKey) { image = cached; return }
         if case .file(let url) = asset.reference {
             do { try await FolderSourceAdapter(rootURL: url.deletingLastPathComponent(), cleanupAvailable: false).prepareForAccess(url, allowNetwork: allowNetwork) }
             catch { return }
             if asset.mediaKind == .video {
-                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-                generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(width: pixelSize, height: pixelSize)
-                let cgImage = await withTaskCancellationHandler {
-                    try? await generator.image(at: CMTime(seconds: 0, preferredTimescale: 600)).image
-                } onCancel: { generator.cancelAllCGImageGeneration() }
+                let size = pixelSize
+                // Through the same gate as photos: a grid of videos otherwise starts dozens of decoders at once.
+                let work = Task.detached(priority: .utility) { () -> CGImage? in
+                    try? await MediaWorkGate.thumbnails.withPermit {
+                        guard !Task.isCancelled else { return nil as CGImage? }
+                        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                        generator.appliesPreferredTrackTransform = true
+                        generator.maximumSize = CGSize(width: size, height: size)
+                        return await withTaskCancellationHandler {
+                            try? await generator.image(at: CMTime(seconds: 0, preferredTimescale: 600)).image
+                        } onCancel: { generator.cancelAllCGImageGeneration() }
+                    }
+                }
+                let cgImage = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
                 if let cgImage, !Task.isCancelled { image = NSImage(cgImage: cgImage, size: .zero) }
             } else {
                 let size = pixelSize
@@ -119,9 +130,11 @@ private final class MacPHAssetCache: @unchecked Sendable {
     func set(_ id: String, asset: PHAsset) { cache.setObject(asset, forKey: id as NSString) }
 }
 final class MacArchiveThumbnailCache: @unchecked Sendable {
-    static let shared = MacArchiveThumbnailCache()
+    static let shared = MacArchiveThumbnailCache(countLimit: 1500, totalCostLimit: 256 * 1_048_576)
+    static let large = MacArchiveThumbnailCache(countLimit: 16, totalCostLimit: 160 * 1_048_576)
+    static func clearAll() { shared.clear(); large.clear() }
     private let cache = NSCache<NSString, NSImage>()
-    private init() { cache.totalCostLimit = 256 * 1_048_576; cache.countLimit = 1500 }
+    private init(countLimit: Int, totalCostLimit: Int) { cache.totalCostLimit = totalCostLimit; cache.countLimit = countLimit }
     func get(_ key: String) -> NSImage? { cache.object(forKey: key as NSString) }
     func store(_ image: NSImage, key: String) {
         let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)

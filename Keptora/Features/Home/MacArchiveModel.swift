@@ -26,8 +26,11 @@ struct MacGalleryContext: Codable, Equatable, Sendable {
     var focusedID: String?
     var scrollID: String?
     var screenshotsOnly: Bool? = false
+    /// The Large Videos route: videos only, largest first.
+    var largestFirst: Bool? = false
 
     var isScreenshotsOnly: Bool { screenshotsOnly ?? false }
+    var isLargestVideos: Bool { (largestFirst ?? false) && media == 2 }
 }
 
 struct MacLibraryState: Codable, Sendable {
@@ -61,6 +64,18 @@ struct MacSavedAnalysis: Codable, Sendable {
 }
 
 enum MacPersistenceHealth { case loading, healthy, unreadable, writeFailed }
+
+/// Suggestion lists the gallery shows on every redraw, computed once per change of the gallery,
+/// groups, keep choices or sources instead of on each progress tick.
+struct MacSuggestionSummary {
+    let visibleIDs: Set<String>
+    let exactVisible: [UniversalMediaAsset]
+    let similarVisible: [UniversalMediaAsset]
+    let scopeIDs: Set<String>
+    let exactInScope: [UniversalMediaAsset]
+    let similarInScope: [UniversalMediaAsset]
+    let allInScope: [UniversalMediaAsset]
+}
 enum MacLibraryPresentation { case main, sources, review, settings }
 
 @MainActor
@@ -70,8 +85,11 @@ final class MacArchiveModel: ObservableObject {
     private var cachedSelected: [UniversalMediaAsset]?
     private var cachedAlbums: [MediaAlbum]?
     private var cachedReviewGroups: [LibraryReviewGroup]?
-    @Published private(set) var gallery = MacGalleryProjection.empty
+    @Published private(set) var gallery = MacGalleryProjection.empty { didSet { cachedSuggestionSummary = nil } }
     @Published private(set) var isGalleryUpdating = false
+    /// A rebuild that keeps the current grid on screen (keep choices and protection changed, not the filters).
+    @Published private(set) var isGalleryRefreshingInPlace = false
+    private var cachedSuggestionSummary: MacSuggestionSummary?
     private var galleryProjectionRevision: UInt64 = 0
     private var galleryBuildTask: Task<Void, Never>?
     private(set) var galleryProjectionBuilds = 0
@@ -82,7 +100,7 @@ final class MacArchiveModel: ObservableObject {
     @Published private(set) var hasGalleryProjection = false
     private var galleryRefreshQueued = false
 
-    private func invalidateGalleryProjection(userInitiated: Bool = false) {
+    private func invalidateGalleryProjection(userInitiated: Bool = false, inPlace: Bool = false) {
         galleryProjectionRevision &+= 1
         // While a scan streams results, rebuild about once a second and keep the current
         // gallery usable. Cancelling and restarting on every update starved the build and
@@ -100,7 +118,13 @@ final class MacArchiveModel: ObservableObject {
             }
             return
         }
-        isGalleryUpdating = true
+        // Only the visible set can change with filters; a keep or protect choice changes badges and
+        // candidates, so the grid stays on screen (and keeps its scroll position) while it rebuilds.
+        if inPlace && hasGalleryProjection {
+            if !isGalleryUpdating { isGalleryRefreshingInPlace = true }
+        } else {
+            isGalleryUpdating = true
+        }
         galleryBuildTask?.cancel()
         galleryRefreshQueued = false
         galleryBuildTask = Task { [weak self] in
@@ -135,16 +159,18 @@ final class MacArchiveModel: ObservableObject {
         // queued; this result is still fresher than what is on screen.
         gallery = result
         hasGalleryProjection = true
-        if galleryProjectionRevision == revision { isGalleryUpdating = false }
+        if galleryProjectionRevision == revision { isGalleryUpdating = false; isGalleryRefreshingInPlace = false }
     }
     func waitForGalleryProjection() async { await galleryBuildTask?.value }
     private func invalidateScope() {
+        cachedSuggestionSummary = nil
         cachedScopedAssets = nil
         cachedSelected = nil
         cachedAlbums = nil
         invalidateGalleryProjection()
     }
     private func invalidateGroups() {
+        cachedSuggestionSummary = nil
         cachedReviewGroups = nil
         invalidateGalleryProjection()
         analysisCacheDirty = true
@@ -158,6 +184,8 @@ final class MacArchiveModel: ObservableObject {
     @Published var analysisPaused = false
     @Published var galleryContext = MacGalleryContext() {
         didSet {
+            // Largest-first only belongs to the Large Videos view; another media filter ends it.
+            if galleryContext.media != 2 && galleryContext.largestFirst == true { galleryContext.largestFirst = false }
             var prior = oldValue; prior.search = galleryContext.search
             if prior != galleryContext { invalidateGalleryProjection(userInitiated: true) }
             guard galleryContext.search != oldValue.search else { return }
@@ -190,7 +218,9 @@ final class MacArchiveModel: ObservableObject {
     func recordFocus(_ id: String?) { navigationFocusID = id; scheduleSave() }
     @Published var workMetrics: [AnalysisStage: AnalysisWorkMetrics] = [:]
     var authorizeSuggestions: (([String]) -> Bool)?
-    weak var undoManager: UndoManager? { didSet { undoManager?.levelsOfUndo = 50 } }
+    /// Optional native undo integration (tests). The window's undo manager is not used: it is shared with
+    /// text fields, and selection keeps its own 50-step history in `selectionSession`.
+    weak var undoManager: UndoManager?
     private var pendingRefresh = false
     private var pendingAccessRefresh = false
     private var pauseCommandSequence = 0
@@ -236,8 +266,10 @@ final class MacArchiveModel: ObservableObject {
     func errorBinding(for owner: MacLibraryPresentation) -> Binding<Bool> {
         Binding(get: { self.error != nil && self.errorOwner == owner && self.presentationOwner == owner }, set: { value in
             if !value && self.errorOwner == owner {
+                let dismissed = self.error
                 DispatchQueue.main.async {
-                    self.error = nil
+                    // A newer error may have arrived since this alert closed; keep it.
+                    if self.error == dismissed { self.error = nil }
                 }
             }
         })
@@ -249,11 +281,13 @@ final class MacArchiveModel: ObservableObject {
     @Published var burstGroups: [BurstSequenceGroup] = [] { didSet { invalidateGroups() } }
     @Published var coverage: [LibrarySourceCoverage] = [] { didSet { invalidateScope() } }
     @Published var connectionErrors: [String] = []
+    /// Saved folders whose bookmark could not be resolved at launch; they stay listed until relaunch.
+    private var restoreConnectionErrors: [String] = []
     @Published var connectedFolders: [LibrarySource] = [] { didSet { invalidateScope() } }
     @Published var photosConnected = false { didSet { invalidateScope() } }
     @Published private(set) var recoveryCatalogueIssues: [FolderRecoveryIssue] = []
     @Published var skippedCloudItems = 0
-    @Published private(set) var scanSourceSelection = LibrarySourceSelection(excludedIDs: Set(UserDefaults.standard.stringArray(forKey: AppStorageKeys.macExcludedScanSources) ?? []))
+    @Published private(set) var scanSourceSelection = LibrarySourceSelection()
     private var sourceCatalogue = LibrarySourceCatalogue() { didSet { invalidateScope() } }
     private let sourceAccess: MacSourceAccessCoordinator
     private var folderAdapters: [String: FolderSourceAdapter] { get { sourceAccess.adapters } set { sourceAccess.adapters = newValue } }
@@ -294,7 +328,6 @@ final class MacArchiveModel: ObservableObject {
         return values
     }
     var adapter: UnifiedLibraryAdapter { UnifiedLibraryAdapter(adapters: connectedAdapters) }
-    private var scanAdapter: UnifiedLibraryAdapter { UnifiedLibraryAdapter(adapters: connectedAdapters, selectedSourceIDs: selectedSourceIDs) }
     var isExactAnalyzing: Bool {
         analyzing && sessionProgress.stages[.exact]?.isTerminal != true
     }
@@ -327,7 +360,7 @@ final class MacArchiveModel: ObservableObject {
     @Published private(set) var lastCleanupOutcome: LibraryCleanupOutcome?
     @Published var pendingSelection: [UniversalMediaAsset] = [] { didSet { cachedSelected = nil } }
     @Published var unresolvedSelectionIDs: Set<String> = []
-    @Published var decisions = (UserDefaults.standard.data(forKey: "Keptora.ReviewDecisions.Mac").flatMap { try? JSONDecoder().decode(LibraryReviewDecisions.self, from: $0) }) ?? LibraryReviewDecisions() { didSet { invalidateGalleryProjection(userInitiated: true) } }
+    @Published var decisions = LibraryReviewDecisions() { didSet { cachedSuggestionSummary = nil; invalidateGalleryProjection(userInitiated: true, inPlace: true) } }
     @Published private(set) var canUndoSelection = false
     @Published private(set) var canRedoSelection = false
     private var selectionSession = LibrarySelectionUndoSession()
@@ -404,6 +437,28 @@ final class MacArchiveModel: ObservableObject {
     func suggestedCandidates(visibleIDs: Set<String>? = nil) -> [UniversalMediaAsset] {
         decisions.suggestedCandidates(reviewGroups).filter { visibleIDs?.contains($0.id) ?? true }
     }
+    func burstSuggestionCandidates(visibleIDs: Set<String>? = nil) -> [UniversalMediaAsset] {
+        decisions.burstSuggestions(reviewGroups).filter { visibleIDs?.contains($0.id) ?? true }
+    }
+    var suggestionSummary: MacSuggestionSummary {
+        if let cachedSuggestionSummary { return cachedSuggestionSummary }
+        let visibleIDs = Set(gallery.visible.map(\.id))
+        let scopeIDs = Set(scopedAssets.map(\.id))
+        let exact = decisions.exactSuggestions(reviewGroups)
+        let similar = decisions.similarSuggestions(reviewGroups)
+        let all = decisions.suggestedCandidates(reviewGroups)
+        let summary = MacSuggestionSummary(
+            visibleIDs: visibleIDs,
+            exactVisible: exact.filter { visibleIDs.contains($0.id) },
+            similarVisible: similar.filter { visibleIDs.contains($0.id) },
+            scopeIDs: scopeIDs,
+            exactInScope: exact.filter { scopeIDs.contains($0.id) },
+            similarInScope: similar.filter { scopeIDs.contains($0.id) },
+            allInScope: all.filter { scopeIDs.contains($0.id) }
+        )
+        cachedSuggestionSummary = summary
+        return summary
+    }
     func selectOthers(in group: LibraryReviewGroup, visibleIDs: Set<String>? = nil) {
         let candidates = groupSuggestionCandidates(group).filter { !selection.contains($0.id) && (visibleIDs?.contains($0.id) ?? true) }
         selectSuggestions(candidates)
@@ -416,6 +471,26 @@ final class MacArchiveModel: ObservableObject {
     }
     func selectSimilarSuggestions(visibleIDs: Set<String>? = nil) {
         selectSuggestions(similarSuggestionCandidates(visibleIDs: visibleIDs))
+    }
+    func selectBurstSuggestions(visibleIDs: Set<String>? = nil) {
+        selectSuggestions(burstSuggestionCandidates(visibleIDs: visibleIDs))
+    }
+    /// Command-A in a finding view selects only the suggested items in view, never the items to keep,
+    /// through the same allowance check as the suggestion buttons. Returns false for the All Items view.
+    @discardableResult
+    func selectSuggestionsInFindingView(_ finding: LibraryFindingFilter, visibleIDs: Set<String>) -> Bool {
+        guard !loading else { return finding != .all }
+        switch finding {
+        case .all:
+            return false
+        case .copies:
+            if !isExactAnalyzing { selectExactSuggestions(visibleIDs: visibleIDs) }
+        case .verySimilar, .review:
+            if !analyzing { selectSimilarSuggestions(visibleIDs: visibleIDs) }
+        case .bursts:
+            if !analyzing { selectBurstSuggestions(visibleIDs: visibleIDs) }
+        }
+        return true
     }
     func selectItems(_ items: [UniversalMediaAsset]) { setSelection(selection.union(items.filter { !decisions.protectedIDs.contains($0.id) }.map(\.id))) }
     func toggleSelection(_ item: UniversalMediaAsset) {
@@ -504,12 +579,14 @@ final class MacArchiveModel: ObservableObject {
 
     private func updateUndoAvailability() { canUndoSelection = selectionSession.canUndo; canRedoSelection = selectionSession.canRedo }
     private func persistDecisions() { scheduleSave() }
-    private func reconcileSelection(previousSelection: [UniversalMediaAsset] = []) {
+    /// Set once a complete catalogue has been reconciled; later batches skip the legacy ID digests.
+    private var legacyIDMigrationComplete = false
+    private func reconcileSelection(previousSelection: [UniversalMediaAsset] = [], completeCatalogue: Bool = false) {
         guard canEditLibrary else { return }
-        var saved = repositoryLoaded ? selection : Set(UserDefaults.standard.stringArray(forKey: selectionKey) ?? [])
-        if migratingLegacyState, UserDefaults.standard.object(forKey: selectionKey) == nil {
-            saved.formUnion(UserDefaults.standard.stringArray(forKey: "Keptora.ManualSelection.Mac.photos") ?? [])
-            for root in folderScopes.values { saved.formUnion(UserDefaults.standard.stringArray(forKey: "Keptora.ManualSelection.Mac." + StableDigest.fnv1a64(root.standardizedFileURL.path)) ?? []) }
+        var saved = repositoryLoaded ? selection : Set(defaults.stringArray(forKey: selectionKey) ?? [])
+        if migratingLegacyState, defaults.object(forKey: selectionKey) == nil {
+            saved.formUnion(defaults.stringArray(forKey: "Keptora.ManualSelection.Mac.photos") ?? [])
+            for root in folderScopes.values { saved.formUnion(defaults.stringArray(forKey: "Keptora.ManualSelection.Mac." + StableDigest.fnv1a64(root.standardizedFileURL.path)) ?? []) }
         }
         migratingLegacyState = false
         var migratedIDs: [String: String] = [:]
@@ -517,12 +594,19 @@ final class MacArchiveModel: ObservableObject {
         // main actor and stalled large folder libraries on each catalogue update.
         var previousByReference: [MediaAssetReference: [UniversalMediaAsset]] = [:]
         for previous in previousSelection + pendingSelection { previousByReference[previous.reference, default: []].append(previous) }
+        // Older app versions stored file IDs under other digests. Hashing every file 2-4 times on each
+        // catalogue batch is only needed while a saved or protected ID matches no current item, and
+        // only until one complete catalogue pass has migrated them.
+        let currentIDs = Set(assets.map(\.id))
+        let needsLegacyMigration = !legacyIDMigrationComplete &&
+            !(saved.isSubset(of: currentIDs) && decisions.protectedIDs.isSubset(of: currentIDs))
         for item in assets {
             if case .file(let url) = item.reference {
                 for previous in previousByReference[item.reference] ?? [] where previous.id != item.id &&
                     previous.fileRevision?.physicalIdentity == item.fileRevision?.physicalIdentity && item.fileRevision != nil {
                     if saved.remove(previous.id) != nil { saved.insert(item.id) }; migratedIDs[previous.id] = item.id
                 }
+                guard needsLegacyMigration else { continue }
                 let oldID = "file:" + StableDigest.fnv1a64(item.sourceID + "|" + url.standardizedFileURL.path)
                 if saved.remove(oldID) != nil { saved.insert(item.id) }
                 let pathID = "file:" + StableDigest.fnv1a64(url.standardizedFileURL.resolvingSymlinksInPath().path)
@@ -536,7 +620,9 @@ final class MacArchiveModel: ObservableObject {
                 }
             }
         }
-        decisions.migrateProtectedIDs(migratedIDs)
+        // Assigning decisions rebuilds the gallery, so only write when a protected ID actually moves.
+        if decisions.protectedIDs.contains(where: { id in migratedIDs[id].map { $0 != id } ?? false }) { decisions.migrateProtectedIDs(migratedIDs) }
+        if completeCatalogue { legacyIDMigrationComplete = true }
         let resolved = PendingLibrarySelection(ids: saved, current: assets, previous: previousSelection + pendingSelection, coverage: coverage)
         pendingSelection = resolved.pending; unresolvedSelectionIDs = resolved.unresolvedIDs; selection = resolved.ids
     }
@@ -545,7 +631,10 @@ final class MacArchiveModel: ObservableObject {
     private let folders: FolderQuarantineExecutor
     private var task: Task<Void, Never>?
     private let historyKey = "Keptora.ManualCleanupHistory.Mac"
-    init(repositoryURL: URL? = nil, sourceAccess: MacSourceAccessCoordinator? = nil, cleanupPreflight: LibraryCleanupPreflight = LibraryCleanupPreflight(), folderCleanup: FolderQuarantineExecutor = FolderQuarantineExecutor(), persistentSession: Bool = true, operations: LibraryOperationCoordinator? = nil) {
+    /// Legacy preferences and initial values. Injected by tests so the developer's own settings don't leak in.
+    private let defaults: UserDefaults
+    init(repositoryURL: URL? = nil, sourceAccess: MacSourceAccessCoordinator? = nil, cleanupPreflight: LibraryCleanupPreflight = LibraryCleanupPreflight(), folderCleanup: FolderQuarantineExecutor = FolderQuarantineExecutor(), persistentSession: Bool = true, operations: LibraryOperationCoordinator? = nil, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.persistentSession = persistentSession; migrateLegacyPreferences = repositoryURL == nil && persistentSession
         self.operations = operations ?? LibraryOperationCoordinator()
         self.sourceAccess = sourceAccess ?? MacSourceAccessCoordinator()
@@ -569,7 +658,12 @@ final class MacArchiveModel: ObservableObject {
         if LaunchArguments.isUITestFixtureEnabled(LaunchArguments.resetSourceSetupUITesting) {
             UserDefaults.standard.removeObject(forKey: AppStorageKeys.macSourceSetupCompleted)
         }
-        if let data = UserDefaults.standard.data(forKey: historyKey), let entries = try? JSONDecoder().decode([MacRecoveryEntry].self, from: data) { history = entries }
+        if let data = defaults.data(forKey: historyKey), let entries = try? JSONDecoder().decode([MacRecoveryEntry].self, from: data) { history = entries }
+        // Initial values from preferences; assigned here (not as property defaults) so tests can pass an isolated suite.
+        scanSourceSelection = LibrarySourceSelection(excludedIDs: Set(defaults.stringArray(forKey: AppStorageKeys.macExcludedScanSources) ?? []))
+        if let data = defaults.data(forKey: "Keptora.ReviewDecisions.Mac"), let saved = try? JSONDecoder().decode(LibraryReviewDecisions.self, from: data) {
+            decisions = saved
+        }
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification, NSWorkspace.didWakeNotification] {
             workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.refresh() }
@@ -580,7 +674,7 @@ final class MacArchiveModel: ObservableObject {
         })
     }
     deinit {
-        task?.cancel(); saveTask?.cancel(); searchTask?.cancel(); analysisSaveTask?.cancel(); recoveryTask?.cancel()
+        task?.cancel(); saveTask?.cancel(); searchTask?.cancel(); analysisSaveTask?.cancel(); recoveryTask?.cancel(); externalRefreshTask?.cancel()
         for token in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     }
     var selected: [UniversalMediaAsset] {
@@ -634,9 +728,9 @@ final class MacArchiveModel: ObservableObject {
             } else {
                 if migrateLegacyPreferences {
                     migratingLegacyState = true
-                    selection = Set(UserDefaults.standard.stringArray(forKey: selectionKey) ?? [])
+                    selection = Set(defaults.stringArray(forKey: selectionKey) ?? [])
                     pendingSelection = try await selectionArchive.loadStrict()
-                    bookmarks = UserDefaults.standard.dictionary(forKey: "Keptora.UnifiedFolderBookmarks.Mac")?.compactMapValues { $0 as? Data } ?? [:]
+                    bookmarks = defaults.dictionary(forKey: "Keptora.UnifiedFolderBookmarks.Mac")?.compactMapValues { $0 as? Data } ?? [:]
                 }
                 archivedSelectionLoaded = true
                 repositoryLoaded = true
@@ -648,26 +742,26 @@ final class MacArchiveModel: ObservableObject {
             self.error = message; persistenceError = message; persistenceMessage = message; persistenceHealth = .unreadable
         }
         guard loadSources else { return }
-        let saved = repositoryLoaded ? bookmarks : UserDefaults.standard.dictionary(forKey: "Keptora.UnifiedFolderBookmarks.Mac")?.compactMapValues { $0 as? Data } ?? [:]
+        let saved = repositoryLoaded ? bookmarks : defaults.dictionary(forKey: "Keptora.UnifiedFolderBookmarks.Mac")?.compactMapValues { $0 as? Data } ?? [:]
         bookmarks = saved
         for (previousID, bookmark) in saved {
             do {
                 var stale = false
-                let url = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutImplicitStartAccessing], relativeTo: nil, bookmarkDataIsStale: &stale)
+                let url = try URL(resolvingBookmarkData: bookmark, options: MacSourceAccessCoordinator.bookmarkResolutionOptions, relativeTo: nil, bookmarkDataIsStale: &stale)
                 try addFolder(url)
                 let newID = "folder:" + LibraryFileIdentity.key(for: url)
                 if previousID != newID {
                     if scanSourceSelection.excludedIDs.contains(previousID) { scanSourceSelection.setSelected(false, id: newID) }
                     bookmarks.removeValue(forKey: previousID)
                 }
-            } catch { connectionErrors.append(L10n.tr("Reconnect an unavailable folder in Sources.")) }
+            } catch { restoreConnectionErrors.append(L10n.tr("Reconnect an unavailable folder in Sources.")); connectionErrors = restoreConnectionErrors }
         }
         authorization = await currentPhotosAuthorization()
         photosConnected = authorization == .authorized || authorization == .limited
         updateConnections(); refresh()
     }
     private func updateConnections() {
-        sourceAccess.observeChanges { [weak self] in Task { @MainActor in self?.refresh() } }
+        sourceAccess.observeChanges { [weak self] in Task { @MainActor in self?.scheduleExternalRefresh() } }
         sourceReady = !connectedSources.isEmpty
         sourceName = L10n.tr("All Connected Sources")
         // Kept only for compatibility; never used to route mixed selections.
@@ -713,6 +807,7 @@ final class MacArchiveModel: ObservableObject {
         guard canEditLibrary else { throw CocoaError(.fileWriteUnknown) }
         let adapter = FolderSourceAdapter(rootURL: root, cleanupAvailable: true, configuration: .stored())
         guard folderAdapters[adapter.source.id] == nil else { return }
+        legacyIDMigrationComplete = false
         guard root.startAccessingSecurityScopedResource() else { throw UniversalScanError.sourcePermissionDenied }
         do {
             let bookmark = try root.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
@@ -730,10 +825,16 @@ final class MacArchiveModel: ObservableObject {
         for root in panel.urls { do { try addFolder(root) } catch { self.error = error.localizedDescription } }
         updateConnections(); refresh()
     }
-    func connectFolder(_ root: URL) {
-        guard !sourceControlsDisabled else { return }
-        do { try addFolder(root); updateConnections(); refresh() }
-        catch { self.error = error.localizedDescription }
+    func connectFolder(_ root: URL) { connectFolders([root]) }
+    /// Adds every folder first and refreshes once; refreshing after each one disabled the controls
+    /// and silently dropped the rest.
+    func connectFolders(_ roots: [URL]) {
+        guard !sourceControlsDisabled, !roots.isEmpty else { return }
+        var added = false
+        for root in roots {
+            do { try addFolder(root); added = true } catch { self.error = error.localizedDescription }
+        }
+        if added { updateConnections(); refresh() }
     }
     func disconnectFolder(_ id: String) {
         guard !sourceControlsDisabled else { return }
@@ -773,11 +874,10 @@ final class MacArchiveModel: ObservableObject {
         guard let lease = operations.acquire(operationResources, mode: .read) else {
             loading = false; pendingRefresh = true; return
         }
-        do {
-            try sourceAccess.revalidate(configuration: .stored())
-            connectedFolders = connectedFolders.compactMap { folderAdapters[$0.id]?.source }
-            sourceAccess.observeChanges { [weak self] in Task { @MainActor in self?.refresh() } }
-        } catch { connectionErrors = [L10n.tr("Reconnect an unavailable folder in Sources.")] }
+        let unavailable = sourceAccess.revalidate(configuration: .stored())
+        connectedFolders = connectedFolders.compactMap { folderAdapters[$0.id]?.source }
+        sourceAccess.observeChanges { [weak self] in Task { @MainActor in self?.scheduleExternalRefresh() } }
+        connectionErrors = restoreConnectionErrors + unavailableSourceMessages(unavailable)
         task?.cancel()
         let current = UUID(); generation = current
         let adapter = self.adapter
@@ -803,7 +903,7 @@ final class MacArchiveModel: ObservableObject {
                 let previous = assets + pendingSelection
                 let valid = LibraryCatalogueReconciliation.unchangedIDs(current: catalogue, previous: previousAssets)
                 let changed = Set(catalogue.map(\.id)) != Set(previousAssets.map(\.id)) || valid.count != catalogue.count
-                assets = catalogue; reconcileSelection(previousSelection: previous)
+                assets = catalogue; reconcileSelection(previousSelection: previous, completeCatalogue: true)
                 // A copy picked from a group was safe to remove only because that group kept another item. When the
                 // kept item changed or left, the copy may be the last one, so it must not stay selected.
                 let orphanedCopyIDs = Set(LibraryReviewGroup.combined(exact: exact, similar: similar + similarVideos, bursts: burstGroups)
@@ -846,7 +946,7 @@ final class MacArchiveModel: ObservableObject {
                 persistHistory()
                 if photosConnected && observer == nil {
                     let model = self
-                    observer = MacArchivePhotoObserver { [weak model] in Task { @MainActor in model?.refresh() } }
+                    observer = MacArchivePhotoObserver { [weak model] in Task { @MainActor in model?.scheduleExternalRefresh() } }
                 }
             } catch is CancellationError {
                 // A newer refresh replaced this one; it reports its own result.
@@ -856,15 +956,18 @@ final class MacArchiveModel: ObservableObject {
     }
     func analyze(allowNetwork: Bool = false) {
         guard canScanSelectedSources else { return }
-        do { try sourceAccess.revalidate(configuration: .stored()) }
-        catch { self.error = L10n.tr("Reconnect an unavailable folder in Sources."); refresh(); return }
+        // An unavailable folder is left out of this scan; the others are scanned as usual.
+        let unavailable = sourceAccess.revalidate(configuration: .stored())
+        connectionErrors = restoreConnectionErrors + unavailableSourceMessages(unavailable)
+        let scanSourceIDs = selectedSourceIDs.subtracting(unavailable)
+        guard !scanSourceIDs.isEmpty else { self.error = L10n.tr("Reconnect an unavailable folder in Sources."); refresh(); return }
         guard let lease = operations.acquire(operationResources, mode: .read) else { return }
         let current = UUID(); generation = current
         let configuration = LibraryConfiguration.stored()
-        if checkpoint != nil && (checkpointConfiguration != configuration || checkpointSources != selectedSourceIDs) {
+        if checkpoint != nil && (checkpointConfiguration != configuration || checkpointSources != scanSourceIDs) {
             checkpoint = nil; error = L10n.tr("Sources or scan settings changed. A new scan will start.")
         }
-        checkpointConfiguration = configuration; checkpointSources = selectedSourceIDs
+        checkpointConfiguration = configuration; checkpointSources = scanSourceIDs
         for (id, root) in folderScopes { folderAdapters[id] = FolderSourceAdapter(rootURL: root, cleanupAvailable: true, configuration: configuration) }
         analysisSession = MacAnalysisSession()
         discardScanCheckpoint = false
@@ -875,7 +978,7 @@ final class MacArchiveModel: ObservableObject {
         analyzing = true; sessionProgress = .init(); analysisIssues = []; analysisFailures = [:]; qualityAssessments = [:]
         exact = []; similar = []; similarVideos = []; burstGroups = []; fingerprints = [:]
         status = L10n.tr("Loading sources"); analysisProcessed = 0; analysisTotal = scopedAssets.count
-        let adapter = scanAdapter
+        let adapter = UnifiedLibraryAdapter(adapters: connectedAdapters, selectedSourceIDs: scanSourceIDs)
         lastFindingsPublishTime = .distantPast
         let forwardPartialCatalogue = scopedAssets.isEmpty
         task = Task(priority: .utility) {
@@ -1008,9 +1111,7 @@ final class MacArchiveModel: ObservableObject {
         // between the scan and this tap, and no refresh may have run since.
         let liveIDs = Set(assets.map(\.id))
         let orphaned = decisions.copiesWithoutKeptItem(in: reviewGroups, removing: expectedIDs) { kept in
-            guard liveIDs.contains(kept.id) else { return false }
-            if case .file(let url) = kept.reference { return FileManager.default.fileExists(atPath: url.path) }
-            return true
+            Self.keptItemIsUnchanged(kept, liveIDs: liveIDs)
         }
         guard orphaned.isEmpty else {
             selection.subtract(orphaned)
@@ -1122,6 +1223,15 @@ final class MacArchiveModel: ObservableObject {
             return false
         }
     }
+    /// The kept item must still be the file that was scanned: same file and same content revision.
+    /// Existence alone let an edited or replaced keeper pass, leaving its copies as the only original.
+    static func keptItemIsUnchanged(_ kept: UniversalMediaAsset, liveIDs: Set<String>) -> Bool {
+        guard liveIDs.contains(kept.id) else { return false }
+        guard case .file(let url) = kept.reference else { return true }
+        guard let scanned = kept.fileRevision else { return FileManager.default.fileExists(atPath: url.path) }
+        guard let current = LibraryFileRevision.capture(at: url) else { return false }
+        return current.physicalIdentity == scanned.physicalIdentity && current.changeToken == scanned.changeToken
+    }
     static func removing(_ ids: Set<String>, from groups: [UniversalExactGroup]) -> [UniversalExactGroup] {
         groups.compactMap { group in
             let remaining = group.assets.filter { !ids.contains($0.id) }
@@ -1154,7 +1264,7 @@ final class MacArchiveModel: ObservableObject {
         do {
             if let bookmark = entry.bookmark {
                 var stale = false
-                let url = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutImplicitStartAccessing], relativeTo: nil, bookmarkDataIsStale: &stale)
+                let url = try URL(resolvingBookmarkData: bookmark, options: MacSourceAccessCoordinator.bookmarkResolutionOptions, relativeTo: nil, bookmarkDataIsStale: &stale)
                 guard url.startAccessingSecurityScopedResource() else { throw UniversalScanError.sourcePermissionDenied }
                 recoveryScope = url
                 record = try record.rebased(to: url)
@@ -1176,6 +1286,24 @@ final class MacArchiveModel: ObservableObject {
     }
     private func persistHistory() {
         scheduleSave()
+    }
+
+    /// One message per folder that could not be reached, named so the person knows which one to reconnect.
+    private func unavailableSourceMessages(_ ids: Set<String>) -> [String] {
+        connectedFolders.filter { ids.contains($0.id) }.map { L10n.format("%@ is unavailable on this device or iCloud.", $0.displayName) }
+    }
+
+    private var externalRefreshTask: Task<Void, Never>?
+    /// Folder watchers and the Photos observer fire for every change, iCloud churn included.
+    /// Changes within a second are folded into one refresh.
+    func scheduleExternalRefresh() {
+        guard externalRefreshTask == nil else { return }
+        externalRefreshTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+            guard let self else { return }
+            self.externalRefreshTask = nil
+            self.refresh()
+        }
     }
 
     private func drainRefresh() {

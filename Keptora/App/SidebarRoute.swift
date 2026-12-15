@@ -53,7 +53,26 @@ enum SidebarRoute: String, CaseIterable, Identifiable, Hashable, Codable {
     }
 }
 
+extension SidebarRoute {
+    /// The sidebar entry that shows this gallery view, so a restored session or the in-gallery
+    /// Library view picker selects the matching route.
+    static func route(for context: MacGalleryContext) -> SidebarRoute {
+        if context.isScreenshotsOnly { return .screenshots }
+        switch context.finding {
+        case .copies: return .exact
+        case .verySimilar: return .similar
+        case .bursts: return .bursts
+        case .review: return .review
+        case .all: return context.isLargestVideos ? .videos : .archive
+        }
+    }
+}
+
 @MainActor
 final class MacNavigation: ObservableObject {
     @Published var selectedRoute: SidebarRoute = .archive
+    /// Incremented by the Review Selection menu command; the gallery opens its review sheet.
+    @Published var reviewSelectionRequest = 0
+    /// Reopens the SwiftUI main window scene; set by the window's root view once it has appeared.
+    var openMainWindow: (() -> Void)?
 }

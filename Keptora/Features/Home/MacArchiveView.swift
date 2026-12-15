@@ -200,6 +200,7 @@ struct MacSourceSetupView: View {
 @MainActor
 struct MacArchiveView: View {
     @EnvironmentObject private var archive: MacArchiveModel
+    @EnvironmentObject private var navigation: MacNavigation
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     private var search: String {
@@ -227,6 +228,7 @@ struct MacArchiveView: View {
     @State private var inspected: UniversalMediaAsset?
     @State private var previewNetwork = false
     @State private var showAccessGuide = false
+    @State private var confirmStripLocation = false
     @FocusState private var keyboardFocus: String?
     @State private var rangeAnchor: String?
     @State private var galleryColumns = 4
@@ -288,7 +290,7 @@ struct MacArchiveView: View {
                                  + " · " + L10n.tr("Space is not freed right away")).font(.caption).foregroundStyle(KeptoraDesign.secondaryInk)
                             if summary.unknownSizeCount > 0 { Text("Some item sizes are unavailable.").font(.caption).foregroundStyle(KeptoraDesign.secondaryInk) }
                         }
-                        let hidden = archive.selection.subtracting(visible.map(\.id)).count
+                        let hidden = archive.selection.subtracting(archive.suggestionSummary.visibleIDs).count
                         if hidden > 0 { Text(String(format: L10n.tr("%lld selected outside this view"), hidden)).font(.caption).foregroundStyle(KeptoraDesign.secondaryInk) }
                     }
                     if let status = archive.status { HStack { ProgressView().controlSize(.small); Text(status).font(.caption) } }
@@ -319,7 +321,7 @@ struct MacArchiveView: View {
         }
         .controlSize(.large)
         .background(Color.clear)
-        .background(MacGalleryKeyboardMonitor(selectAll: { archive.selectItems(visible) }, find: { searchFocused = true },
+        .background(MacGalleryKeyboardMonitor(selectAll: { selectAllInView() }, find: { searchFocused = true },
             undo: { archive.undoSelection() }, redo: { archive.redoSelection() }))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mac.page.archive")
@@ -350,21 +352,28 @@ struct MacArchiveView: View {
                             if let location = item.context?.location {
                                 HStack {
                                     Image(systemName: "location.fill").foregroundStyle(KeptoraDesign.accent)
-                                    Text(String(format: "%.5f, %.5f", location.latitude, location.longitude))
+                                    Text(verbatim: Self.coordinateText(latitude: location.latitude, longitude: location.longitude))
                                 }
                             }
                             if case .file = item.reference,
                                item.mediaKind == .image,
                                item.context?.location != nil {
-                                Button("Strip Location for Privacy") {
-                                    Task {
-                                        await archive.stripLocationForPrivacy(item)
-                                        inspected = archive.assets.first { $0.id == item.id }
-                                    }
-                                }
+                                Button("Strip Location for Privacy") { confirmStripLocation = true }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                                 .disabled(archive.busy || archive.loading || archive.analyzing)
+                                // The original file (and a Live Photo's paired video) is rewritten in place; there is no undo.
+                                .confirmationDialog(Text("Remove location from the original file?"), isPresented: $confirmStripLocation, titleVisibility: .visible) {
+                                    Button("Strip Location for Privacy", role: .destructive) {
+                                        Task {
+                                            await archive.stripLocationForPrivacy(item)
+                                            inspected = archive.assets.first { $0.id == item.id }
+                                        }
+                                    }
+                                    Button("Cancel", role: .cancel) { /* dismissing the dialog is the action */ }
+                                } message: {
+                                    Text("This rewrites the original file, and its paired video if there is one. It cannot be undone.")
+                                }
                             }
                             if item.context?.captureDate == nil, let inferred = MetadataDoctorEngine.inferDateFromFilename(item.displayName) {
                                 HStack {
@@ -411,7 +420,11 @@ struct MacArchiveView: View {
             SideBySideCompareView(group: group, isPresented: $comparingGroup)
                 .environmentObject(archive)
         }
-        .keptoraOnChange(of: inspected?.id) { previewNetwork = false }
+        .keptoraOnChange(of: inspected?.id) { previewNetwork = false; confirmStripLocation = false }
+        .keptoraOnChange(of: navigation.reviewSelectionRequest) {
+            guard !archive.selection.isEmpty, inspected == nil, comparingGroup == nil, !showAccessGuide else { return }
+            showPlan = true
+        }
         .sheet(isPresented: $showAccessGuide) { MacSourceSetupView().environmentObject(archive) }
         .confirmationDialog("Download cloud originals?", isPresented: $cloudScan) {
             Button("Download and Scan") { archive.analyze(allowNetwork: true) }
@@ -521,6 +534,13 @@ struct MacArchiveView: View {
                         }
                     }
                 }.disabled(archive.busy || archive.isGalleryUpdating)
+                // Keep choices changed: the grid stays (and keeps its scroll position) while badges update.
+                .overlay(alignment: .topTrailing) {
+                    if archive.isGalleryRefreshingInPlace && !archive.isGalleryUpdating {
+                        ProgressView().controlSize(.small).padding(.top, 8).padding(.trailing, 20)
+                            .accessibilityLabel(Text("Updating gallery…"))
+                    }
+                }
 
             }
         }.frame(maxWidth: .infinity)
@@ -565,7 +585,8 @@ struct MacArchiveView: View {
     private var headerSummary: some View {
         VStack(alignment: .leading, spacing: 4) {
             // The Screenshots route has no segment or chip of its own; name it in the title.
-            Text(archive.galleryContext.isScreenshotsOnly ? LocalizedStringKey("Screenshots") : LocalizedStringKey("Photo Library")).font(.title2.bold())
+            Text(archive.galleryContext.isScreenshotsOnly ? LocalizedStringKey("Screenshots")
+                 : (archive.galleryContext.isLargestVideos ? LocalizedStringKey("Videos by Size") : LocalizedStringKey("Photo Library"))).font(.title2.bold())
             Text(archive.sourceSelectionState == .all ? LocalizedStringKey("All Connected Sources") : LocalizedStringKey("Selected Sources")).foregroundStyle(KeptoraDesign.secondaryInk)
         }
     }
@@ -620,8 +641,9 @@ struct MacArchiveView: View {
             .buttonStyle(.borderedProminent).tint(KeptoraDesign.accentFill).disabled(archive.selection.isEmpty).accessibilityIdentifier("mac.archive.reviewSelection")
     }
     private var exactBatchSelection: some View {
-        let scope = Set(visible.map(\.id))
-        let candidates = archive.exactSuggestionCandidates(visibleIDs: scope)
+        let summary = archive.suggestionSummary
+        let scope = summary.visibleIDs
+        let candidates = summary.exactVisible
         let remaining = candidates.filter { !archive.selection.contains($0.id) }.count
         return Group {
             if !candidates.isEmpty {
@@ -642,8 +664,9 @@ struct MacArchiveView: View {
         }.disabled(archive.busy || archive.loading || archive.isExactAnalyzing)
     }
     private var similarBatchSelection: some View {
-        let scope = Set(visible.map(\.id))
-        let candidates = archive.similarSuggestionCandidates(visibleIDs: scope)
+        let summary = archive.suggestionSummary
+        let scope = summary.visibleIDs
+        let candidates = summary.similarVisible
         let remaining = candidates.filter { !archive.selection.contains($0.id) }.count
         return Group {
             if !candidates.isEmpty {
@@ -687,7 +710,20 @@ struct MacArchiveView: View {
         }
         keyboardFocus = next.id
     }
-    private func resetFilters() { media = 0; albumID = ""; search = ""; finding = .all; smartOrder = true; archive.galleryContext.quality = .all; archive.filterScopeMessage = nil }
+    private func resetFilters() { media = 0; albumID = ""; search = ""; finding = .all; smartOrder = true; archive.galleryContext.quality = .all; archive.galleryContext.largestFirst = false; archive.filterScopeMessage = nil }
+    /// Command-A. In a finding view (copies, similar, bursts, worth reviewing) it selects only the suggested
+    /// items, like the suggestion buttons, so the items to keep never end up selected with their copies.
+    private func selectAllInView() {
+        guard !archive.selectSuggestionsInFindingView(finding, visibleIDs: archive.suggestionSummary.visibleIDs) else { return }
+        archive.selectItems(visible)
+    }
+    static func coordinateText(latitude: Double, longitude: Double) -> String {
+        let locale = L10n.currentLocale
+        let style = FloatingPointFormatStyle<Double>(locale: locale).precision(.fractionLength(5))
+        // A decimal comma would make "41,00000, 29,00000" ambiguous.
+        let separator = locale.decimalSeparator == "," ? "; " : ", "
+        return latitude.formatted(style) + separator + longitude.formatted(style)
+    }
     private func thumbnailCard(_ item: UniversalMediaAsset, selected: Bool, kept: Bool, keeperLabel: String) -> some View {
         ZStack(alignment: .bottomTrailing) {
             MacPhotosThumbnail(asset: item)
@@ -901,12 +937,13 @@ struct MacArchiveView: View {
     }
     /// What the finished scan found, with one click into the exact copies.
     private var scanResults: some View {
-        let scope = Set(archive.scopedAssets.map(\.id))
-        let extraCopies = archive.exactSuggestionCandidates(visibleIDs: scope)
+        let summary = archive.suggestionSummary
+        let scope = summary.scopeIDs
+        let extraCopies = summary.exactInScope
         let extraBytes = extraCopies.reduce(Int64(0)) { $0 + ($1.byteCount ?? 0) }
-        let similar = archive.similarSuggestionCandidates(visibleIDs: scope)
+        let similar = summary.similarInScope
         let similarBytes = similar.reduce(Int64(0)) { $0 + ($1.byteCount ?? 0) }
-        let allCandidates = archive.suggestedCandidates(visibleIDs: scope)
+        let allCandidates = summary.allInScope
         let remaining = allCandidates.filter { !archive.selection.contains($0.id) }.count
         return VStack(alignment: .leading, spacing: 10) {
             Label("Scan complete. Choose what to keep.", systemImage: "checkmark.circle.fill")
@@ -981,6 +1018,9 @@ struct MacManualSelectionSheet: View {
     @State private var leaveLinkedFiles = false
     @State private var outcome: LibraryCleanupOutcome?
     @State private var needsReReview = false
+    /// Linked files outside the selection. Listing their folders is file-system work, so it runs once
+    /// per change of the reviewed items, not on every redraw.
+    @State private var omittedCompanions: [URL] = []
     private var reviewedItems: [UniversalMediaAsset] { review.items }
     var body: some View {
         ZStack {
@@ -1018,10 +1058,10 @@ struct MacManualSelectionSheet: View {
                             }
                         }
                     }
-                    if !LibraryFileFamilies.omittedCompanions(for: reviewedItems).isEmpty {
+                    if !omittedCompanions.isEmpty {
                         Section("Linked Files") {
                             Text("Linked files remain outside your selection. Review them before removing this photo.")
-                            ForEach(LibraryFileFamilies.omittedCompanions(for: reviewedItems), id: \.self) { url in Text(url.lastPathComponent).font(.caption) }
+                            ForEach(omittedCompanions, id: \.self) { url in Text(url.lastPathComponent).font(.caption) }
                             Toggle("Remove only my selected items and leave linked files in place", isOn: $leaveLinkedFiles)
                         }
                     }
@@ -1060,8 +1100,11 @@ struct MacManualSelectionSheet: View {
             .padding(.bottom, 24)
         }
         .frame(minWidth: 480, idealWidth: 650, minHeight: 480, idealHeight: 650).interactiveDismissDisabled(archive.busy)
-        .keptoraOnChange(of: reviewedItems) { leaveLinkedFiles = false }
-        .onAppear { if !captured { review = FrozenSelectionReview(archive.selected); captured = true } }
+        .keptoraOnChange(of: reviewedItems) { items in leaveLinkedFiles = false; omittedCompanions = LibraryFileFamilies.omittedCompanions(for: items) }
+        .onAppear {
+            if !captured { review = FrozenSelectionReview(archive.selected); captured = true }
+            omittedCompanions = LibraryFileFamilies.omittedCompanions(for: reviewedItems)
+        }
         .onAppear { archive.presentationOwner = .review }
         .onDisappear { archive.closePresentation() }
         .confirmationDialog("Remove selected items?", isPresented: $confirm) {
@@ -1089,8 +1132,13 @@ struct MacManualSelectionSheet: View {
             Text(ByteCountFormatter.string(fromByteCount: summary.knownBytes, countStyle: .file) + " · " + L10n.tr("Space is not freed right away")).foregroundStyle(KeptoraDesign.secondaryInk)
             if summary.unknownSizeCount > 0 { Text("Some item sizes are unavailable.").font(.caption).foregroundStyle(KeptoraDesign.secondaryInk) }
             if summary.personalItems > 0 { Label("Includes favorites, hidden, edited or shared items you selected manually.", systemImage: "exclamationmark.triangle") }
-            if archive.exact.contains(where: { $0.assets.allSatisfy { reviewedIDs.contains($0.id) } }) {
+            // Removing a whole group leaves nothing of it behind, whatever kind of group it is.
+            let wholeGroups = archive.reviewGroups.filter { group in group.assets.count > 1 && group.assets.allSatisfy { reviewedIDs.contains($0.id) } }
+            if wholeGroups.contains(where: { $0.kind == .exact }) {
                 Label("Every item in a known duplicate group is selected.", systemImage: "exclamationmark.triangle").foregroundStyle(KeptoraDesign.warning)
+            }
+            if wholeGroups.contains(where: { $0.kind != .exact }) {
+                Label("Every item in a group of similar shots is selected.", systemImage: "exclamationmark.triangle").foregroundStyle(KeptoraDesign.warning)
             }
         }
     }
@@ -1137,7 +1185,9 @@ struct MacManualSelectionSheet: View {
         Button(role: .destructive) { expectedIDs = Set(reviewedItems.map(\.id)); confirm = true }
             label: { Text(L10n.plural("Remove %lld Items", reviewedItems.count)).frame(minHeight: 32) }
             .buttonStyle(.borderedProminent).tint(KeptoraDesign.dangerFill).accessibilityIdentifier("mac.archive.review.remove")
-            .disabled(!archive.canRemoveSelection || needsReReview || reviewedItems.isEmpty || hasUnavailableSelection || (!leaveLinkedFiles && !LibraryFileFamilies.omittedCompanions(for: reviewedItems).isEmpty))
+            // Command-Delete opens the same confirmation as a click; nothing is removed without it.
+            .keyboardShortcut(.delete, modifiers: [.command])
+            .disabled(!archive.canRemoveSelection || needsReReview || reviewedItems.isEmpty || hasUnavailableSelection || (!leaveLinkedFiles && !omittedCompanions.isEmpty))
     }
 }
 
