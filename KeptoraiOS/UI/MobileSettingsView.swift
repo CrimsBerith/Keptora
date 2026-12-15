@@ -11,6 +11,8 @@ struct MobileSettingsView: View {
     @State private var cacheClearedFeedback = false
     @State private var cacheCleared = false
     @State private var isRedeemingOfferCode = false
+    /// Pro and the tour open on top of Settings, so closing them returns here instead of to the library.
+    @State private var nestedRoute: MobileModalRoute?
 
     /// Read from the bundle so the label can never drift from the shipped build.
     private var appVersionLabel: String {
@@ -50,7 +52,7 @@ struct MobileSettingsView: View {
 
                     if !purchase.isUnlocked {
                         Button {
-                            store.present(.paywall)
+                            nestedRoute = .paywall
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "sparkles")
@@ -173,6 +175,7 @@ struct MobileSettingsView: View {
                         Task {
                             await MediaFingerprintDiskCache.shared.clear()
                             MobileThumbnailCache.shared.clear()
+                            MobileGalleryThumbnailLoader.shared.stopCachingAll()
                             cacheClearedFeedback.toggle()
                             cacheCleared = true
                         }
@@ -196,7 +199,7 @@ struct MobileSettingsView: View {
 
             Section {
                 Button {
-                    store.present(.onboarding)
+                    nestedRoute = .onboarding
                 } label: {
                     HStack {
                         Label("How Keptora Works", systemImage: "sparkles")
@@ -224,6 +227,14 @@ struct MobileSettingsView: View {
         .tint(MobileKeptoraDesign.accent)
         .offerCodeRedemption(isPresented: $isRedeemingOfferCode) { result in
             Task { await purchase.completeOfferCodeRedemption(result) }
+        }
+        .sheet(item: $nestedRoute) { route in
+            switch route {
+            case .onboarding:
+                MobileOnboardingView(onFinish: { nestedRoute = nil })
+            default:
+                MobilePaywallView()
+            }
         }
         .navigationTitle("Settings")
         .accessibilityIdentifier("ios.page.settings")

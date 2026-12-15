@@ -30,6 +30,8 @@ public struct MobileSwipeCleanView: View {
     @State private var history: [SwipeHistoryEntry] = []
     @State private var showReviewSheet: Bool = false
     @State private var removalAlert: String?
+    /// Set when the library changed during a swipe; the deck is trimmed once that swipe ends.
+    @State private var needsCardDrop = false
 
     private struct SwipeHistoryEntry {
         let index: Int
@@ -82,6 +84,9 @@ public struct MobileSwipeCleanView: View {
         store.selectedLibraryIDs.intersection(deckIDs).count
     }
 
+    /// Review & Clean opens the whole selection, so its count covers items chosen outside this deck too.
+    private var selectionCount: Int { store.selectedLibraryIDs.count }
+
     private var selectedBytesInDeck: Int64 {
         let selectedIDs = store.selectedLibraryIDs.intersection(deckIDs)
         guard !selectedIDs.isEmpty else { return 0 }
@@ -113,13 +118,13 @@ public struct MobileSwipeCleanView: View {
                     .font(.body.weight(.semibold))
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    if selectedInDeckCount > 0 {
+                    if selectionCount > 0 {
                         Button {
                             showReviewSheet = true
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "trash.fill")
-                                Text(selectedInDeckCount.formatted())
+                                Text(selectionCount.formatted())
                             }
                             .font(.caption.weight(.bold))
                             .padding(.horizontal, 8)
@@ -156,6 +161,7 @@ public struct MobileSwipeCleanView: View {
                 swipeAnimationTask?.cancel()
                 swipeAnimationTask = nil
                 isProcessingSwipe = false
+                needsCardDrop = false
                 drag.reset()
             }
         }
@@ -413,13 +419,18 @@ public struct MobileSwipeCleanView: View {
                 currentIndex += 1
                 isProcessingSwipe = false
             }
+            if needsCardDrop {
+                needsCardDrop = false
+                dropRemovedCards(keeping: Set(store.assets.map(\.id)))
+            }
         }
     }
 
     /// Items that left the library leave the deck; the card in front stays the same one, or the next remaining one.
     private func dropRemovedCards(keeping liveIDs: Set<String>) {
+        guard !isProcessingSwipe else { needsCardDrop = true; return }
         let remaining = assets.filter { liveIDs.contains($0.id) }
-        guard remaining.count != assets.count, !isProcessingSwipe else { return }
+        guard remaining.count != assets.count else { return }
         let frontID = currentAsset?.id
         let passed = assets.prefix(min(currentIndex, assets.count)).filter { liveIDs.contains($0.id) }.count
         assets = remaining
@@ -529,20 +540,22 @@ public struct MobileSwipeCleanView: View {
                 .padding(16)
                 .keptoraMobileGlass(cornerRadius: 16, tint: MobileKeptoraDesign.danger)
                 .padding(.horizontal, 24)
-
-                Button {
-                    showReviewSheet = true
-                } label: {
-                    Text(L10n.format("Review & Clean (%lld)", selectedInDeckCount))
-                }
-                .buttonStyle(MobilePrimaryButtonStyle(fillsWidth: true, tint: MobileKeptoraDesign.dangerFill))
-                .padding(.horizontal, 24)
             } else {
                 Text("All items in this set kept safe in your library.")
                     .font(.subheadline)
                     .foregroundStyle(MobileKeptoraDesign.secondaryInk)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
+            }
+
+            if selectionCount > 0 {
+                Button {
+                    showReviewSheet = true
+                } label: {
+                    Text(L10n.format("Review & Clean (%lld)", selectionCount))
+                }
+                .buttonStyle(MobilePrimaryButtonStyle(fillsWidth: true, tint: MobileKeptoraDesign.dangerFill))
+                .padding(.horizontal, 24)
             }
 
             Button(LocalizedStringKey("Back to Gallery")) {

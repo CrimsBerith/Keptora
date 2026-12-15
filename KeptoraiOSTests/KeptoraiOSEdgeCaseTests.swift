@@ -435,6 +435,10 @@ final class KeptoraiOSEdgeCaseTests: XCTestCase {
         store.replaceLibrarySelection([]) // A disabled/no-op clear must not overwrite the last edit.
         store.undoLibrarySelection()
         XCTAssertEqual(store.selectedLibraryIDs, [id])
+        // Undo steps back one change at a time: the selection before the first tap is next.
+        XCTAssertTrue(store.canUndoLibrarySelection)
+        store.undoLibrarySelection()
+        XCTAssertTrue(store.selectedLibraryIDs.isEmpty)
         XCTAssertFalse(store.canUndoLibrarySelection)
     }
 
@@ -604,11 +608,19 @@ final class KeptoraiOSEdgeCaseTests: XCTestCase {
         XCTAssertEqual(store.selectedAssetIDs, [plainCopy.id])
     }
 
-    func testAppLifecycleBackgroundSuspensionAndResume() {
+    func testAppLifecycleBackgroundSuspensionAndResume() async {
         let store = MobileKeptoraStore()
+        let checkpointBefore = store.hasScanCheckpoint
         store.suspendScanForBackground()
-        // Ensure state remains valid and non-crashing on background
+        // Backgrounding with no scan running pauses nothing and keeps any saved checkpoint as it was.
+        XCTAssertEqual(store.scanState, .idle)
+        XCTAssertFalse(store.suspendedForBackground)
+        XCTAssertEqual(store.hasScanCheckpoint, checkpointBefore)
         XCTAssertNil(store.errorMessage)
+        // Returning to the foreground before startup finished must not start loading a library.
+        await store.refreshPhotosAuthorization()
+        XCTAssertFalse(store.isLoadingCatalogue)
+        XCTAssertEqual(store.source, .none)
     }
 
     func testIsAnalyzingAndCancelScanStateFlow() {
@@ -644,14 +656,28 @@ final class KeptoraiOSEdgeCaseTests: XCTestCase {
     }
 
     func testClearSelectionResetsSelectedAssets() {
-        let store = MobileKeptoraStore()
-        store.selectedAssetIDs = ["asset-1", "asset-2"]
-        store.selectedSimilarVideoAssetIDs = ["vid-1"]
+        let store = MobileKeptoraStore(), ns = UUID().uuidString
+        let keeper = photo(ns + "keeper"), copy = photo(ns + "copy")
+        let firstTake = UniversalMediaAsset(id: ns + "take-1", sourceID: "test", reference: .photoLibrary(localIdentifier: ns + "take-1"),
+                                            displayName: "take-1.mov", mediaKind: .video, duration: 10)
+        let secondTake = UniversalMediaAsset(id: ns + "take-2", sourceID: "test", reference: .photoLibrary(localIdentifier: ns + "take-2"),
+                                             displayName: "take-2.mov", mediaKind: .video, duration: 10)
+        store.replaceAssetsForTesting([keeper, copy, firstTake, secondTake])
+        store.exactGroups = [UniversalExactGroup(digest: ns, assets: [keeper, copy], keeperID: keeper.id)]
+        store.similarVideoGroups = [UniversalSimilarityGroup(id: ns + "video", assets: [firstTake, secondTake],
+                                                             maximumDistance: 0.1, mediaKind: .video, keeperID: firstTake.id)]
+        store.selectedAssetIDs = [copy.id]
+        store.selectedSimilarVideoAssetIDs = [secondTake.id]
+        // Both selections are real before clearing, so the test cannot pass on an empty store.
+        XCTAssertEqual(store.selectedAssetIDs, [copy.id])
+        XCTAssertEqual(store.selectedSimilarVideoAssetIDs, [secondTake.id])
 
         store.clearExactSelection()
         XCTAssertTrue(store.selectedAssetIDs.isEmpty)
+        XCTAssertEqual(store.selectedSimilarVideoAssetIDs, [secondTake.id], "Clearing copies leaves the video selection")
 
         store.clearSimilarVideoSelection()
         XCTAssertTrue(store.selectedSimilarVideoAssetIDs.isEmpty)
+        XCTAssertTrue(store.selectedLibraryIDs.isEmpty)
     }
 }

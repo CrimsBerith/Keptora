@@ -290,6 +290,22 @@ struct MobileSourceLibraryView: View {
                     VStack(alignment: .leading, spacing: 8) { connectedFolderControls(folder) }
                 }
             }
+            if !store.unavailableFolders.isEmpty {
+                // Saved folders that could not be opened this launch stay listed, so they can be removed.
+                ForEach(store.connectionErrors, id: \.self) { message in
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(MobileKeptoraDesign.warning)
+                }
+                ForEach(store.unavailableFolders) { folder in
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) { unavailableFolderControls(folder) }
+                        VStack(alignment: .leading, spacing: 8) { unavailableFolderControls(folder) }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("sources.unavailableFolder")
+                }
+            }
             Button(action: chooseFolder) {
                 sourceCard(
                     title: "Add Files or Cloud Folder",
@@ -306,6 +322,15 @@ struct MobileSourceLibraryView: View {
     @ViewBuilder private func connectedFolderControls(_ folder: LibrarySource) -> some View {
         Label(folder.displayName, systemImage: "folder")
         Button("Disconnect") { store.disconnectFolder(folder.id) }.buttonStyle(MobileActionButtonStyle())
+    }
+    @ViewBuilder private func unavailableFolderControls(_ folder: MobileKeptoraStore.UnavailableFolder) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(folder.name, systemImage: "folder.badge.questionmark")
+            Text(L10n.tr("Access unavailable"))
+                .font(.caption)
+                .foregroundStyle(MobileKeptoraDesign.secondaryInk)
+        }
+        Button("Disconnect") { store.removeUnavailableFolder(folder.id) }.buttonStyle(MobileActionButtonStyle())
     }
 
     private func chooseFolder() {

@@ -2,6 +2,8 @@ import SwiftUI
 
 struct MobileOnboardingView: View {
     @EnvironmentObject private var store: MobileKeptoraStore
+    /// Set when the tour opens from Settings: finishing closes only the tour, not Settings.
+    var onFinish: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var currentPage = 0
     /// First launch gets one short welcome; Settings ▸ How Keptora Works opens the full three-page tour.
@@ -173,6 +175,11 @@ struct MobileOnboardingView: View {
     }
 
     private func finishOnboarding() {
-        store.completeOnboarding()
+        if let onFinish {
+            UserDefaults.standard.set(true, forKey: "hasSeenMobileOnboarding")
+            onFinish()
+        } else {
+            store.completeOnboarding()
+        }
     }
 }

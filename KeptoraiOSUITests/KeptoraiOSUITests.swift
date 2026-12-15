@@ -309,37 +309,49 @@ final class KeptoraiOSUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Selected items: 1"].waitForExistence(timeout: 5))
     }
 
-    
-    private func openFilters(in app: XCUIApplication) {
+
+    // These helpers fail the calling test when a control is missing, so a renamed identifier cannot turn the
+    // filter assertions that follow into checks against the unfiltered library.
+    private func openFilters(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let filtersButton = app.buttons["archive.filtersButton"]
-        if filtersButton.waitForExistence(timeout: 5) {
-            filtersButton.tap()
+        guard filtersButton.waitForExistence(timeout: 5) else {
+            XCTFail("The Filters button did not appear.", file: file, line: line)
+            return
         }
+        filtersButton.tap()
     }
 
-    private func applyFilters(in app: XCUIApplication) {
+    private func applyFilters(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let done = app.buttons["archive.filterSheet.done"]
-        if done.waitForExistence(timeout: 3) {
-            done.tap()
+        guard done.waitForExistence(timeout: 3) else {
+            XCTFail("The filter sheet's Done button did not appear.", file: file, line: line)
+            return
         }
+        done.tap()
     }
 
-    private func selectFindingFilter(_ mode: String, in app: XCUIApplication) {
-        openFilters(in: app)
+    private func selectFindingFilter(_ mode: String, in app: XCUIApplication,
+                                     file: StaticString = #filePath, line: UInt = #line) {
+        openFilters(in: app, file: file, line: line)
         let finding = app.buttons["archive.finding." + mode]
         if finding.waitForExistence(timeout: 3) {
             finding.tap()
+        } else {
+            XCTFail("The finding filter \"\(mode)\" did not appear.", file: file, line: line)
         }
-        applyFilters(in: app)
+        applyFilters(in: app, file: file, line: line)
     }
 
-    private func selectMediaTypeFilter(_ media: String, in app: XCUIApplication) {
-        openFilters(in: app)
+    private func selectMediaTypeFilter(_ media: String, in app: XCUIApplication,
+                                       file: StaticString = #filePath, line: UInt = #line) {
+        openFilters(in: app, file: file, line: line)
         let seg = app.segmentedControls.buttons[media]
         if seg.waitForExistence(timeout: 3) {
             seg.tap()
+        } else {
+            XCTFail("The media type filter \"\(media)\" did not appear.", file: file, line: line)
         }
-        applyFilters(in: app)
+        applyFilters(in: app, file: file, line: line)
     }
 
     func testSelectAllAppearsOnlyForNarrowedLists() {
@@ -585,7 +597,7 @@ final class KeptoraiOSUITests: XCTestCase {
         app.buttons["Close"].tap()
     }
 
-    func testSettingsReplacesItselfWithPaywallAndBothCanClose() {
+    func testSettingsPresentsPaywallOnTopAndBothCanClose() {
         // Keep the welcome screen even when an earlier test granted real Photos access.
         let app = launch(arguments: ["-keptoraPhotosDeniedUITesting"])
 
@@ -599,13 +611,9 @@ final class KeptoraiOSUITests: XCTestCase {
         XCTAssertTrue(showPaywall.waitForExistence(timeout: 5))
         showPaywall.tap()
         XCTAssertTrue(app.buttons["ios.paywall.close"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["ios.settings.close"].exists)
 
+        // Closing the paywall returns to Settings, which then closes to the library.
         app.buttons["ios.paywall.close"].tap()
-        XCTAssertTrue(app.buttons["library.source.photos"].waitForExistence(timeout: 5))
-
-        app.buttons["ios.library.options"].tap()
-        settings.tap()
         XCTAssertTrue(app.buttons["ios.settings.close"].waitForExistence(timeout: 5))
         app.buttons["ios.settings.close"].tap()
         XCTAssertTrue(app.buttons["library.source.photos"].waitForExistence(timeout: 5))
