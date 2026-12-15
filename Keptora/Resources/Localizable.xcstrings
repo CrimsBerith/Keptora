@@ -15616,6 +15616,12 @@
             "value" : "Galerie wird aktualisiert…"
           }
         },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Updating gallery…"
+          }
+        },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
@@ -16610,6 +16616,151 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Uzaklaştır"
+          }
+        }
+      }
+    },
+    "Remove location from the original file?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ort aus der Originaldatei entfernen?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove location from the original file?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer la position du fichier original ?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Konum bilgisi orijinal dosyadan kaldırılsın mı?"
+          }
+        }
+      }
+    },
+    "This rewrites the original file, and its paired video if there is one. It cannot be undone." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dabei werden die Originaldatei und, falls vorhanden, ihr zugehöriges Video neu geschrieben. Das kann nicht widerrufen werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This rewrites the original file, and its paired video if there is one. It cannot be undone."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier original et, le cas échéant, sa vidéo associée sont réécrits. Cette action est irréversible."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu işlem orijinal dosyayı ve varsa eşli videosunu yeniden yazar. Geri alınamaz."
+          }
+        }
+      }
+    },
+    "Every item in a group of similar shots is selected." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Objekte einer Gruppe ähnlicher Aufnahmen sind ausgewählt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Every item in a group of similar shots is selected."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tous les éléments d’un groupe de photos similaires sont sélectionnés."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benzer çekimler grubundaki tüm öğeler seçili."
+          }
+        }
+      }
+    },
+    "Wait for the current scan or cleanup to finish, then drop the folder again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warte, bis der aktuelle Scan oder die Bereinigung abgeschlossen ist, und lege den Ordner dann erneut ab."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wait for the current scan or cleanup to finish, then drop the folder again."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attendez la fin de l’analyse ou du nettoyage en cours, puis déposez à nouveau le dossier."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geçerli taramanın veya temizliğin bitmesini bekleyin, ardından klasörü yeniden bırakın."
+          }
+        }
+      }
+    },
+    "Keptora blocked removal of protected item: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keptora hat das Entfernen eines geschützten Objekts verhindert: %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keptora blocked removal of protected item: %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keptora a empêché la suppression d’un élément protégé : %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keptora korunan öğenin kaldırılmasını engelledi: %@"
           }
         }
       }
