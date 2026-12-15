@@ -594,17 +594,20 @@ private struct PortableSHA256 {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
     ]
-    private var buffer = Data()
+    /// Bytes not yet hashed; always fewer than 64 between calls. Kept as an array so indices
+    /// start at 0 (a `Data` keeps its old indices after `removeFirst`).
+    private var buffer: [UInt8] = []
     private var totalBytes: UInt64 = 0
 
     mutating func update(data: Data) {
         totalBytes &+= UInt64(data.count)
-        buffer.append(data)
-        while buffer.count >= 64 {
-            let block = buffer.prefix(64)
-            process(block: block)
-            buffer.removeFirst(64)
+        buffer.append(contentsOf: data)
+        var offset = 0
+        while buffer.count - offset >= 64 {
+            process(block: buffer[offset..<(offset + 64)])
+            offset += 64
         }
+        if offset > 0 { buffer.removeFirst(offset) }
     }
 
     mutating func finalize() -> [UInt8] {
@@ -627,7 +630,7 @@ private struct PortableSHA256 {
         return out
     }
 
-    private mutating func process(block: Data) {
+    private mutating func process(block: ArraySlice<UInt8>) {
         var w = [UInt32](repeating: 0, count: 64)
         let base = block.startIndex
         for i in 0..<16 {
