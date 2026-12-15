@@ -466,8 +466,13 @@ final class KeptoraiOSUITests: XCTestCase {
         XCTAssertEqual(app.buttons["archive.asset.ui-similar-photo-b"].value as? String, "Not selected")
         XCTAssertFalse(app.buttons["Compare Group"].exists)
         app.buttons["archive.undoSelection"].tap()
-        XCTAssertFalse(app.buttons["archive.reviewSelection"].exists)
+        // Undo steps back one change at a time: the selection is gone, the keeper choice remains.
+        XCTAssertTrue(app.staticTexts["Selected items: 0"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["archive.reviewSelection"].isEnabled)
         XCTAssertTrue(others.isEnabled)
+        app.buttons["archive.undoSelection"].tap()
+        let barGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons["archive.reviewSelection"])
+        XCTAssertEqual(XCTWaiter().wait(for: [barGone], timeout: 3), .completed)
     }
 
     func testPhotoTapSelectsWithoutMagnifierAndCanBeUndone() {
