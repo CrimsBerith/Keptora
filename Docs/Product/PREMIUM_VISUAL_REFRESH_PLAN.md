@@ -240,3 +240,38 @@ PR: https://github.com/CrimsBerith/Keptora/pull/44
 - [ ] Confirm all visual-asset and portable-core jobs remain green on the final PR head.
 - [ ] Review the updated iPhone and Mac screenshot attachments against current UI.
 - [ ] Do not mark native acceptance or the 14 December audit fully closed until those gates pass.
+
+
+## Visual asset and current capture inspection (15 December 2026)
+
+The current artwork and store captures were inspected before deciding what to replace.
+
+### Existing in-app illustrations
+
+- `onboarding_privacy.png`, `onboarding_proof.png`, `onboarding_restore.png` and `paywall_hero.png` are all 1536×1024 PNGs with a matching provenance/checksum manifest.
+- Their art direction is consistent: light lavender studio settings, soft natural lighting, photo-print motifs, glass-like forms and restrained violet accents.
+- The current set is already high resolution and visually coherent. A replacement should improve the composition and detail while retaining this palette and photography-first language. A dark neon/green dashboard treatment is not compatible with the shipped brand and must not replace these illustrations.
+- Keep the accepted assets until a complete replacement set has been reviewed side-by-side in light/dark mode and in the actual onboarding/paywall layouts.
+
+### App Store screenshot set
+
+`AppStore/Screenshots/README.md` records 26 native app captures:
+- iPhone 6.9-inch and 6.5-inch sizes, English and Turkish: 5 frames per locale/size.
+- Mac: 6 native 1440×900 captures.
+- The iPhone capture pipeline uses real app screens and realistic photo scenes, not conceptual UI artwork.
+
+Spot checks of the 6.9-inch English Library and Pro screenshots confirm:
+- Library shows actual photo content, scan results and visible cleanup controls.
+- Pro screenshot accurately says the one-time purchase removes the 100-item bulk suggestion-selection limit and that manual selection, privacy and recovery remain available without Pro.
+- These screenshots should not be manually painted over or replaced with generated UI mockups. Re-capture them from the shipping build after the UI changes are accepted.
+
+### CI screenshot evidence
+
+The 15 December iPhone UI-test artifact contains current simulator captures, but some test fixtures intentionally show thumbnail placeholders or synthetic media. Use those for layout/interaction diagnostics only; they are not App Store marketing assets. Only the designated native screenshot-capture tests and an exact shipping build may supply store images.
+
+### Current design decision
+
+- Preserve the existing Keptora violet/lavender family and light/dark adaptive surfaces.
+- Do not introduce a new unrelated green brand palette or make a static marketing collage look like a shipped app screen.
+- Refresh each illustration as an individual 3:2 still-life artwork with the current visual language, then update the image file, Contents.json (only if needed), manifest/checksum and screenshot crops together in one reviewed asset PR.
+- No current App Store screenshot or production image asset has been replaced by this plan.
