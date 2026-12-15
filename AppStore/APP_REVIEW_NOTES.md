@@ -55,8 +55,8 @@ Keptora is a universal iPhone and Mac photo and video cleaner (`1.0.5`, build `1
 
 ## Review contact
 
-- Name: Kagan Kartal Babahan
+- Name: REVIEW_CONTACT_FIRST_NAME REVIEW_CONTACT_LAST_NAME (real value: AppStore/review_contact.local.json, not committed)
 - Email: support@alfagolab.com
-- Phone: +905308282598
+- Phone: +00 000 000 00 00 (real value: AppStore/review_contact.local.json, not committed)
 - Support: https://alfagolab.com/keptora/support
 - Privacy: https://alfagolab.com/keptora/privacy

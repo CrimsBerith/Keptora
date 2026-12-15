@@ -42,3 +42,7 @@ CorpusTools/
 ValidationArtifacts/
 .claude_backup_*/
 kilo.json
+
+# Personal release inputs stay local (copy the committed *.example.json / *.template.json)
+AppStore/review_contact.local.json
+Release/*.local.json

@@ -133,13 +133,9 @@ targets:
         excludes:
           - Info.plist
           - KeptoraiOS.entitlements
-          - PrivacyInfo.xcprivacy
-          - en.lproj/Localizable.strings
-          - tr.lproj/Localizable.strings
-          - de.lproj/Localizable.strings
-          - fr.lproj/Localizable.strings
       - path: Keptora/Resources/Localizable.xcstrings
         buildPhase: resources
+      # The iPhone app ships the same privacy manifest as the Mac app.
       - path: Keptora/Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
     dependencies:

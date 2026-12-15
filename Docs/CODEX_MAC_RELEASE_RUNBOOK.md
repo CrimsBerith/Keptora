@@ -16,20 +16,19 @@ The non-release static validator may warn about placeholder identifiers. Do not 
 
 ## 2. Configure real identifiers
 
-Create the App Store Connect app record and one non-consumable IAP first. Then run:
+The release identifiers are already configured: bundle `com.alfagolab.keptora`, lifetime product
+`com.keptora.app.pro.lifetime` and the Development Team are set in `project.yml` and mirrored in
+`Keptora.xcodeproj/project.pbxproj` (CI does not run XcodeGen). To change one, edit both files, the
+`APP_LIFETIME_PRODUCT_ID` key in `Keptora/Resources/Info.plist` and `KeptoraiOS/Resources/Info.plist`, and
+`Keptora/Resources/Keptora.storekit` (plus the fallback in `AppStoreConfiguration.swift`), then verify:
 
 ```bash
-./Scripts/configure_release_identifiers.sh \
-  com.example.keptora \
-  YOURTEAMID \
-  com.example.keptora.pro.lifetime
+python3 Scripts/validate_universal_release.py
+python3 Scripts/validate_app_store_metadata.py --release
 ```
 
-Replace all values with the actual registered identifiers. Then verify:
-
-```bash
-./Scripts/validate_phase5q_static.py --release
-```
+`--release` also requires the real App Review contact in the untracked
+`AppStore/review_contact.local.json` (copy `AppStore/review_contact.example.json`).
 
 Also replace public URL, legal, contact, and review-note placeholders in `AppStore/`.
 

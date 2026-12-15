@@ -3,7 +3,7 @@
 > **Hedef:** Mac App Store & TestFlight  
 > **Versiyon:** `1.0.0 (182)`  
 > **Bundle ID:** `com.alfagolab.keptora`  
-> **Team ID:** `ZSRUTGX74S` (KAGAN KARTAL BABAHAN)  
+> **Team ID:** `ZSRUTGX74S` (account holder)  
 
 ---
 
@@ -153,7 +153,7 @@ Demo Instructions:
 - Review exact duplicates; notice the keeper is locked and protected.
 - Review Safety Plan and commit to test local quarantine.
 
-Contact: Kagan Kartal Babahan, support@alfagolab.com, +905308282598
+Contact: REVIEW_CONTACT_FIRST_NAME REVIEW_CONTACT_LAST_NAME, support@alfagolab.com, +00 000 000 00 00 (fill from AppStore/review_contact.local.json)
 ```
 
 ---
@@ -163,7 +163,7 @@ Contact: Kagan Kartal Babahan, support@alfagolab.com, +905308282598
 1. **Xcode'u Açın**: `Keptora.xcodeproj` projesini Xcode ile açın.
 2. **Target Seçin**: `Keptora` target'ını seçin.
 3. **Signing Kontrolü**:
-   - `Signing & Capabilities` sekmesinde Team olarak `KAGAN KARTAL BABAHAN (ZSRUTGX74S)` seçili olduğunu teyit edin.
+   - `Signing & Capabilities` sekmesinde Team olarak `<account holder> (ZSRUTGX74S)` seçili olduğunu teyit edin.
    - Bundle Identifier: `com.alfagolab.keptora`.
 4. **Archive Alın**:
    - Üst menüden hedefi `Any Mac (Apple Silicon, Intel)` yapın.

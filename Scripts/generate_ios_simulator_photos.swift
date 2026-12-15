@@ -3,7 +3,7 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 
-let outDir = URL(fileURLWithPath: "/tmp/cullora_ios_photos")
+let outDir = URL(fileURLWithPath: "/tmp/keptora_ios_photos")
 try? FileManager.default.removeItem(at: outDir)
 try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
@@ -75,4 +75,4 @@ _ = createPhoto(name: "Mountain_Burst_3.jpg", title: "Mountain Peak Shot 3", col
 _ = createPhoto(name: "Unique_Coffee.jpg", title: "Morning Espresso", colorA: .systemBrown, colorB: .systemOrange)
 _ = createPhoto(name: "Unique_Workspace.jpg", title: "Design Studio Desk", colorA: .systemGray, colorB: .black)
 
-print("✓ Created 9 realistic photo assets in /tmp/cullora_ios_photos/")
+print("✓ Created 9 realistic photo assets in /tmp/keptora_ios_photos/")

@@ -10,7 +10,7 @@ OUTPUT="${RELEASE_OUTPUT_ROOT:-$ROOT/ValidationArtifacts/Mac/run-$(date +%Y%m%d-
 mkdir -p "$OUTPUT"
 OUTPUT="$(cd "$OUTPUT" && pwd)"
 DERIVED_DATA_PATH="${DERIVED_DATA_PATH:-$OUTPUT/DerivedData}"
-IOS_SIMULATOR_ID="${IOS_SIMULATOR_ID:-$(xcrun simctl list devices available -j | "$PYTHON" -c 'import json,sys; print(next(d["udid"] for runtime, devices in json.load(sys.stdin)["devices"].items() if "iOS" in runtime for d in devices if d.get("isAvailable") and "iPhone" in d["name"]))')}"
+IOS_SIMULATOR_ID="${IOS_SIMULATOR_ID:-$("$PYTHON" -I Scripts/select_ios_simulator.py)}"
 IOS_DESTINATION="platform=iOS Simulator,id=$IOS_SIMULATOR_ID"
 EXPORT_OPTIONS_PLIST="${EXPORT_OPTIONS_PLIST:-$ROOT/Release/ExportOptions-AppStore.plist}"
 [[ -f "$EXPORT_OPTIONS_PLIST" ]] || { echo "Missing export options: $EXPORT_OPTIONS_PLIST" >&2; exit 69; }

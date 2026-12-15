@@ -38,6 +38,6 @@
 ## 3. Destek ve Hukuki İletişim
 - Gizlilik Politikası: `https://alfagolab.com/keptora/privacy`
 - Destek URL: `https://alfagolab.com/keptora/support`
-- İletişim: Kagan Kartal Babahan (`support@alfagolab.com`)
+- İletişim: App Review iletişim kişisi — `AppStore/review_contact.local.json` (yerel, commit edilmez) (`support@alfagolab.com`)
 - App Review Notları: `AppStore/APP_REVIEW_NOTES.md` ve sentetik test arşivi `AppStore/Keptora_App_Review_Corpus.zip` hazır durumdadır.
 

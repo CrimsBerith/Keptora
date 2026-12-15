@@ -21,7 +21,8 @@ PY
 if [[ "$(uname -s)" == Darwin ]]; then
   plutil -lint Keptora.xcodeproj/project.pbxproj
   for lang in en tr de fr; do
-    plutil -lint "KeptoraiOS/Resources/$lang.lproj/InfoPlist.strings"
+    plutil -lint "Keptora/Resources/$lang.lproj/InfoPlist.strings" \
+      "KeptoraiOS/Resources/$lang.lproj/InfoPlist.strings"
   done
 fi
 for validator in validate_project_references validate_photo_cleaner_assets \

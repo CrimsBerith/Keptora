@@ -1,16 +1,45 @@
 #!/usr/bin/env python3
 from pathlib import Path
 import json
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 path = ROOT / 'AppStore' / 'app_store_metadata.json'
+# The real App Review contact is personal data and must not be committed to this
+# public repository. It lives in an untracked, git-ignored local file; the committed
+# metadata keeps the placeholders from review_contact.example.json.
+LOCAL_REVIEW_CONTACT = ROOT / 'AppStore' / 'review_contact.local.json'
+REVIEW_CONTACT_PLACEHOLDERS = {
+    'first_name': 'REVIEW_CONTACT_FIRST_NAME',
+    'last_name': 'REVIEW_CONTACT_LAST_NAME',
+    'phone': '+00 000 000 00 00',
+}
+MINIMUM_MARKETING_VERSION = (1, 0, 0)
+# --release: fail unless the local review contact holds real values.
+REQUIRE_REAL_REVIEW_CONTACT = '--release' in sys.argv
 data = json.loads(path.read_text(encoding='utf-8'))
 errors = []
 
+
+def semantic_version(value):
+    match = re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', str(value))
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def load_review_contact():
+    """Committed placeholders, overridden by the untracked local file when present."""
+    contact = dict(data.get('review_contact', {}))
+    if LOCAL_REVIEW_CONTACT.exists():
+        contact.update(json.loads(LOCAL_REVIEW_CONTACT.read_text(encoding='utf-8')))
+    return contact
+
+
 release = data.get('release', {})
-if release.get('marketing_version') not in {'1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4', '1.0.5'}:
-    errors.append('release marketing version must be 1.0.0, 1.0.1, or 1.0.2')
+version = semantic_version(release.get('marketing_version'))
+if version is None or version < MINIMUM_MARKETING_VERSION:
+    errors.append('release marketing version must be a semantic version X.Y.Z at or above '
+                  + '.'.join(map(str, MINIMUM_MARKETING_VERSION)))
 build_number = str(release.get('build_number', ''))
 if not build_number.isascii() or not build_number.isdigit() or int(build_number) < 1:
     errors.append('release build number must be a positive integer')
@@ -52,6 +81,32 @@ for key, url in data['urls'].items():
     if 'REPLACE-' in url:
         print(f'WARNING: placeholder URL remains: {key}')
 
+committed_contact = data.get('review_contact', {})
+for field in ('first_name', 'last_name', 'email', 'phone'):
+    if not str(committed_contact.get(field, '')).strip():
+        errors.append(f'review_contact.{field} must be present (placeholder allowed)')
+for field, placeholder in REVIEW_CONTACT_PLACEHOLDERS.items():
+    if committed_contact.get(field) != placeholder:
+        errors.append(f'review_contact.{field} must stay the committed placeholder; '
+                      f'put the real value in {LOCAL_REVIEW_CONTACT.relative_to(ROOT)}')
+contact = load_review_contact()
+if '@' not in str(contact.get('email', '')):
+    errors.append('review contact email must be an email address')
+phone_digits = re.sub(r'[\s()-]', '', str(contact.get('phone', '')))
+if not re.fullmatch(r'\+\d{7,15}', phone_digits):
+    errors.append('review contact phone must be in international format (+ and 7-15 digits)')
+contact_is_placeholder = any(contact.get(field) == placeholder
+                             for field, placeholder in REVIEW_CONTACT_PLACEHOLDERS.items())
+if contact_is_placeholder:
+    message = (f'review contact uses placeholders; copy AppStore/review_contact.example.json to '
+               f'{LOCAL_REVIEW_CONTACT.relative_to(ROOT)} and fill in the real contact')
+    if REQUIRE_REAL_REVIEW_CONTACT:
+        errors.append(message)
+    else:
+        print('WARNING:', message)
+else:
+    print(f'Review contact: real values loaded from {LOCAL_REVIEW_CONTACT.relative_to(ROOT)} (not printed)')
+
 print(f'Name: {len(name)} chars')
 for locale, item in data['localizations'].items():
     print(
@@ -65,4 +120,4 @@ if errors:
     for error in errors:
         print('ERROR:', error)
     sys.exit(1)
-print('PASS: App Store metadata length and URL-scheme checks')
+print('PASS: App Store metadata length, version, review contact and URL-scheme checks')

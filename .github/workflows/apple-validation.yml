@@ -4,7 +4,27 @@ on:
   # Feature branches are validated through their pull request; pushing them as well doubled the macOS queue.
   push:
     branches: [main]
+    # Documentation-only changes skip the macOS queue. Markdown that a validator reads
+    # (App Review notes and the support page) still triggers a run.
+    paths:
+      - '**'
+      - '!Docs/**'
+      - '!research_notes/**'
+      - '!AppStore/**/*.md'
+      - '!*.md'
+      - 'AppStore/APP_REVIEW_NOTES.md'
+      - 'AppStore/SUPPORT_PAGE.md'
   pull_request:
+    # Documentation-only changes skip the macOS queue. Markdown that a validator reads
+    # (App Review notes and the support page) still triggers a run.
+    paths:
+      - '**'
+      - '!Docs/**'
+      - '!research_notes/**'
+      - '!AppStore/**/*.md'
+      - '!*.md'
+      - 'AppStore/APP_REVIEW_NOTES.md'
+      - 'AppStore/SUPPORT_PAGE.md'
   workflow_dispatch:
     inputs:
       benchmark_items:
@@ -39,32 +59,37 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: Scripts/requirements.txt
       - name: Image inspection dependency
         run: python3 -m pip install Pillow==12.3.0
-      - name: Reviewed artwork and corpus integrity
+      # The platform-independent validators run only here; the macOS jobs stay on Xcode work.
+      # verify_all_120_audit_invariants also runs validate_mac_localization and
+      # validate_universal_release.
+      - name: Project, metadata, artwork and corpus integrity
         run: |
+          python3 Scripts/validate_project_references.py
+          python3 Scripts/validate_app_store_metadata.py
           python3 Scripts/validate_photo_cleaner_assets.py
           if [[ ! -d AppStore/AppIcon/previous_icon_set && ! -d AppStore/Generated && ! -d AppStore/SourceAssets/2026-10 && ! -f AppStore/Keptora_App_Review_Corpus.zip ]]; then
             echo '::notice::Skipped regenerated visual acceptance; ignored local-only artwork and corpus are not present in this checkout.'
           else
             python3 Scripts/validate_regenerated_visuals.py
           fi
-          python3 Scripts/validate_mac_localization.py
           python3 Scripts/verify_all_120_audit_invariants.py
   native-mac:
     runs-on: macos-26
-    timeout-minutes: 45
+    # Includes the StoreKit purchase/restore tests, which reuse this job's Debug build
+    # instead of a separate runner building the Mac app again.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
       - name: Shared Apple core and recovery tests
         run: swift test --package-path Packages/KeptoraCore --parallel
-      - name: Project and visual asset integrity
-        run: |
-          python3 Scripts/validate_project_references.py
-          python3 Scripts/validate_photo_cleaner_assets.py
-          python3 Scripts/validate_app_store_metadata.py
-          python3 Scripts/validate_universal_release.py
-          python3 Scripts/verify_all_120_audit_invariants.py
       - name: macOS build and unit tests
         timeout-minutes: 10
         run: |
@@ -76,7 +101,6 @@ jobs:
             -maximum-test-execution-time-allowance 120 -parallel-testing-enabled NO \
             -only-testing:KeptoraTests -skip-testing:KeptoraTests/StoreKitEntitlementTests test
       - name: macOS product UI tests
-        if: success()
         timeout-minutes: 15
         run: |
           xcodebuild -project Keptora.xcodeproj -scheme Keptora \
@@ -91,7 +115,20 @@ jobs:
             -only-testing:KeptoraUITests/KeptoraUITests/testUnifiedMacSearchDoesNotLoseSelectionOrHijackTextUndo \
             -only-testing:KeptoraUITests/KeptoraUITests/testUnifiedMacGallerySupportsMultiStepKeyboardUndoRedo \
             -only-testing:KeptoraUITests/KeptoraUITests/testSettingsWindowOffersLanguagePurchasesAndSupport test
-      - name: Optimized macOS unit and StoreKit tests
+      # Same Debug settings and derived data as the unit tests above, so this is an
+      # incremental build; it runs even when the UI tests failed.
+      - name: Signed local StoreKit purchase and restore integration
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          xcodebuild -project Keptora.xcodeproj -scheme Keptora \
+            -destination 'platform=macOS' -derivedDataPath Build/CI \
+            -resultBundlePath Build/StoreKitTests.xcresult \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 60 \
+            -maximum-test-execution-time-allowance 120 -parallel-testing-enabled NO \
+            -only-testing:KeptoraTests/StoreKitEntitlementTests test
+      - name: Optimized macOS unit tests (ReleaseTesting)
         run: |
           python3 Scripts/run_bounded.py --timeout 600 --log Build/mac-release-testing.log -- \
             xcodebuild -project Keptora.xcodeproj -scheme Keptora -configuration ReleaseTesting \
@@ -123,11 +160,19 @@ jobs:
         with:
           name: mac-test-evidence
           path: |
-            Build/*.xcresult
+            Build/*.log
             Build/MacUIAttachments
             Build/MacUIDiagnostics
             Build/MacCrashReports
             Build/native-analysis-benchmark.json
+          retention-days: 14
+      # Full result bundles are large; keep them only when something failed.
+      - name: Keep Mac result bundles after a failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-test-results
+          path: Build/*.xcresult
           retention-days: 14
 
   native-ios:
@@ -137,6 +182,10 @@ jobs:
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes available
       - name: Prepare iPhone simulator with actual media
         run: bash Scripts/prepare_photo_cleaner_simulator.sh
       - name: Approve actual Photos permission before integration tests
@@ -152,7 +201,7 @@ jobs:
       # MobilePurchaseStoreKitTests is skipped here: StoreKit Testing cannot save its
       # configuration in GitHub's iOS simulators (SKInternalErrorDomain 3, also on an erased
       # simulator), so purchases fail and restore hangs. Run it locally before a release; the
-      # shared purchase flow is covered on macOS by native-storekit.
+      # shared purchase flow is covered on macOS by the StoreKit step of native-mac.
       - name: iPhone unit and product UI tests
         run: |
           xcodebuild -project Keptora.xcodeproj -scheme KeptoraiOS \
@@ -183,6 +232,8 @@ jobs:
             -only-testing:KeptoraiOSUITests/KeptoraiOSUITests/testCaptureCurrentPhotoLibraryScreens \
             -only-testing:KeptoraiOSUITests/KeptoraiOSUITests/testPrimaryTabLabelsAreLocalizedInFourLanguages \
             test-without-building
+      # The main-actor timing test already ran in the Debug step above; running it twice
+      # only doubled its exposure to runner load.
       - name: Optimized iPhone unit and recovery regression tests
         run: |
           python3 Scripts/run_bounded.py --timeout 600 --log Build/ios-release-testing.log -- \
@@ -191,7 +242,8 @@ jobs:
             -resultBundlePath Build/iPhoneReleaseTesting.xcresult \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             -parallel-testing-enabled NO -only-testing:KeptoraiOSTests \
-            -skip-testing:KeptoraiOSTests/MobilePurchaseStoreKitTests test
+            -skip-testing:KeptoraiOSTests/MobilePurchaseStoreKitTests \
+            -skip-testing:KeptoraiOSTests/KeptoraiOSTests/testMainActorRemainsResponsiveDuringLocalFileScan test
       - name: Export iPhone screenshots and diagnostics
         if: always()
         run: |
@@ -208,32 +260,15 @@ jobs:
         with:
           name: iphone-test-evidence
           path: |
-            Build/*.xcresult
+            Build/*.log
             Build/iPhoneAttachments
             Build/iPhoneDiagnostics
             Build/iPhonePermissionAttachments
           retention-days: 14
-
-  native-storekit:
-    runs-on: macos-26
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-      - name: Signed local StoreKit purchase and restore integration
-        timeout-minutes: 10
-        run: |
-          xcodebuild -project Keptora.xcodeproj -scheme Keptora \
-            -destination 'platform=macOS' -derivedDataPath Build/CI \
-            -resultBundlePath Build/StoreKitTests.xcresult \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 60 \
-            -maximum-test-execution-time-allowance 120 -parallel-testing-enabled NO \
-            -only-testing:KeptoraTests/StoreKitEntitlementTests test
-      - name: Keep StoreKit integration evidence
-        if: always()
+      - name: Keep iPhone result bundles after a failure
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: storekit-test-evidence
+          name: iphone-test-results
           path: Build/*.xcresult
           retention-days: 14
-

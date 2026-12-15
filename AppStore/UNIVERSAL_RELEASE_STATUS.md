@@ -6,7 +6,7 @@ Güncellendi: 1 Aralık 2026 (Pre-Submission Release Candidate)
 
 - **Platform:** macOS 13.0+ & iOS 17.0+ (Evrensel Tek Kimlik, yalnızca iPhone + Mac)
 - **Bundle Identifier:** `com.alfagolab.keptora` (Mac & iOS eşit)
-- **Development Team:** `ZSRUTGX74S` (KAGAN KARTAL BABAHAN)
+- **Development Team:** `ZSRUTGX74S` (account holder)
 - **Sürüm / Derleme:** `1.0.5 (193)`
 - **Durum:** Yerel kalite kapıları, ekran görüntüleri, StoreKit 2 entegrasyonu ve imzalı Release arşiv doğrulamaları tamamlanmış yüklemeye hazır aday (App Store Connect portalı ve fiziksel cihaz/sandbox son adımları dışsaldır).
 - **App Store URL:** `https://apps.apple.com/us/app/keptora/id6815902595`
