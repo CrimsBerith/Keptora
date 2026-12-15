@@ -275,3 +275,18 @@ The 15 December iPhone UI-test artifact contains current simulator captures, but
 - Do not introduce a new unrelated green brand palette or make a static marketing collage look like a shipped app screen.
 - Refresh each illustration as an individual 3:2 still-life artwork with the current visual language, then update the image file, Contents.json (only if needed), manifest/checksum and screenshot crops together in one reviewed asset PR.
 - No current App Store screenshot or production image asset has been replaced by this plan.
+
+
+### macOS CI capture review
+
+The successful 15 December Mac UI-test artifact includes eight screenshot attachments. The reviewed contact sheet is primarily Settings, denied-Photos startup and synthetic fixture-startup/loading states; it is useful for native interaction/accessibility diagnostics, but it is not the six-frame Mac App Store marketing set. Do not copy these test attachments into `AppStore/Screenshots/Mac`.
+
+The latest Mac CI attempt completed successfully for:
+- Shared Apple core/recovery tests
+- macOS build and unit tests
+- macOS product UI tests
+- Signed StoreKit purchase/restore integration
+- ReleaseTesting optimized unit tests
+- Native 2,000/3,000-item measurement and screenshot export steps
+
+The iOS native job was re-queued separately after the cancelled attempt and is awaiting a runner. This is still a required acceptance gate.
