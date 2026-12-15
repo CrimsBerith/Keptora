@@ -64,6 +64,21 @@ private final class CancellablePhotosRequest: @unchecked Sendable {
     }
 }
 
+/// Last time a Photos request showed signs of life (data or download progress).
+/// A request is given up only after it has been idle for its stall limit, so a
+/// slow but moving iCloud download is never cut off at a fixed deadline.
+private final class PhotosStallWatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = ContinuousClock.now
+    func touch() { lock.lock(); last = ContinuousClock.now; lock.unlock() }
+    var idle: Duration { lock.lock(); defer { lock.unlock() }; return ContinuousClock.now - last }
+}
+
+private final class PhotosAVAssetBox: @unchecked Sendable {
+    let asset: AVAsset
+    init(_ asset: AVAsset) { self.asset = asset }
+}
+
 private final class SingleShotContinuation<T>: @unchecked Sendable {
     private let lock = NSLock()
     private var isResumed = false
@@ -248,24 +263,24 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
         let fetch = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
         guard let photo = fetch.firstObject else { throw UniversalScanError.inaccessibleAsset(asset.displayName) }
 
-        return try await Self.withTimeout(seconds: allowNetwork ? 60 : 15) {
-            if photo.mediaType == .image {
-                return try await Self.fingerprintImage(
-                    photo: photo,
-                    displayName: asset.displayName,
-                    allowNetwork: allowNetwork,
-                    progress: progress
-                )
-            } else if photo.mediaType == .video {
-                return try await Self.fingerprintVideo(
-                    photo: photo,
-                    displayName: asset.displayName,
-                    allowNetwork: allowNetwork,
-                    progress: progress
-                )
-            } else {
-                throw UniversalScanError.inaccessibleAsset(asset.displayName)
-            }
+        // Each Photos request below has its own stall limit. Hashing a file that is already
+        // local is not limited, so a long video is never cut off by a fixed deadline.
+        if photo.mediaType == .image {
+            return try await Self.fingerprintImage(
+                photo: photo,
+                displayName: asset.displayName,
+                allowNetwork: allowNetwork,
+                progress: progress
+            )
+        } else if photo.mediaType == .video {
+            return try await Self.fingerprintVideo(
+                photo: photo,
+                displayName: asset.displayName,
+                allowNetwork: allowNetwork,
+                progress: progress
+            )
+        } else {
+            throw UniversalScanError.inaccessibleAsset(asset.displayName)
         }
     }
 
@@ -299,6 +314,9 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
         imgOptions.isNetworkAccessAllowed = allowNetwork
         imgOptions.isSynchronous = false
         imgOptions.deliveryMode = .highQualityFormat
+        let watch = PhotosStallWatch()
+        imgOptions.progressHandler = { _, _, _, _ in watch.touch() }
+        return try await withStallTimeout(seconds: allowNetwork ? 60 : 15, name: displayName, watch: watch) {
         let request = CancellablePhotosRequest()
         return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
@@ -338,6 +356,7 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
                 request.install(requestID)
             }
             } onCancel: { request.cancel() }
+        }
     }
 
     private static func fingerprintVideo(
@@ -349,8 +368,12 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
         let vidOptions = PHVideoRequestOptions()
         vidOptions.isNetworkAccessAllowed = allowNetwork
         vidOptions.deliveryMode = .highQualityFormat
+        let watch = PhotosStallWatch()
+        vidOptions.progressHandler = { _, _, _, _ in watch.touch() }
+        // Only the request (which may download from iCloud) is time-limited, by inactivity.
+        let avAssetBox: PhotosAVAssetBox = try await withStallTimeout(seconds: allowNetwork ? 60 : 15, name: displayName, watch: watch) {
         let request = CancellablePhotosRequest()
-        let avAsset: AVAsset = try await withTaskCancellationHandler {
+        let loaded: AVAsset = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
             let singleShot = SingleShotContinuation(continuation)
             request.bind { singleShot.resume(throwing: CancellationError()) }
@@ -376,6 +399,9 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
                 request.install(requestID)
             }
             } onCancel: { request.cancel() }
+        return PhotosAVAssetBox(loaded)
+        }
+        let avAsset = avAssetBox.asset
         if let urlAsset = avAsset as? AVURLAsset {
             return try await StreamingSHA256.file(at: urlAsset.url, progress: progress)
         }
@@ -398,17 +424,40 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
         return accumulator.finish()
     }
 
-    private static func withTimeout<T: Sendable>(seconds: Double, operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    /// A timeout reports the item's own name, so the person sees which item could not be read.
+    private static func withTimeout<T: Sendable>(seconds: Double, name: String = "", operation: @escaping @Sendable () async throws -> T) async throws -> T {
         try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask {
                 try await operation()
             }
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw UniversalScanError.resourceUnavailable("Timeout after \(Int(seconds))s")
+                throw UniversalScanError.resourceUnavailable(name.isEmpty ? "Timeout after \(Int(seconds))s" : name)
             }
             guard let result = try await group.next() else {
                 throw UniversalScanError.resourceUnavailable("No result")
+            }
+            group.cancelAll()
+            return result
+        }
+    }
+
+    /// Like `withTimeout`, but the limit counts only time with no sign of progress.
+    private static func withStallTimeout<T: Sendable>(seconds: Double, name: String, watch: PhotosStallWatch,
+                                                      operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask {
+                try await operation()
+            }
+            group.addTask {
+                while !Task.isCancelled {
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    if watch.idle > .seconds(seconds) { throw UniversalScanError.resourceUnavailable(name) }
+                }
+                throw CancellationError()
+            }
+            guard let result = try await group.next() else {
+                throw UniversalScanError.resourceUnavailable(name)
             }
             group.cancelAll()
             return result
@@ -420,34 +469,50 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
         return nil
     }
 
-    private static func isNetworkAccessRequired(_ error: Error) -> Bool {
-        let ns = error as NSError
-        if ns.domain == "PHPhotosErrorDomain" && (ns.code == 3164 || ns.code == 3169) {
-            return true
+    /// The error and the errors beneath it (NSUnderlyingErrorKey), at most four deep.
+    private static func errorChain(_ error: Error) -> [NSError] {
+        var chain: [NSError] = []
+        var current: NSError? = error as NSError
+        while let ns = current, chain.count < 4 {
+            chain.append(ns)
+            current = ns.userInfo[NSUnderlyingErrorKey] as? NSError
         }
-        let desc = ns.localizedDescription.lowercased()
-        return desc.contains("network") || desc.contains("icloud") || desc.contains("download")
+        return chain
+    }
+
+    private static let knownErrorDomains: Set<String> = ["PHPhotosErrorDomain", NSURLErrorDomain, NSCocoaErrorDomain]
+
+    /// Classify by domain and code. The English description is only a fallback for
+    /// errors from domains this adapter does not know, since it is localized.
+    private static func matches(_ error: Error, codes: [String: Set<Int>], words: [String]) -> Bool {
+        let chain = errorChain(error)
+        if chain.contains(where: { codes[$0.domain]?.contains($0.code) == true }) { return true }
+        guard !chain.contains(where: { knownErrorDomains.contains($0.domain) }) else { return false }
+        let desc = (error as NSError).localizedDescription.lowercased()
+        return words.contains { desc.contains($0) }
+    }
+
+    private static func isNetworkAccessRequired(_ error: Error) -> Bool {
+        matches(error, codes: [
+            "PHPhotosErrorDomain": [3164, 3169],
+            NSURLErrorDomain: [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut]
+        ], words: ["network", "icloud", "download"])
     }
 
     private static func isResourceUnavailable(_ error: Error) -> Bool {
-        let ns = error as NSError
-        if ns.domain == "PHPhotosErrorDomain" && ns.code == 3169 {
-            return true
-        }
-        let desc = ns.localizedDescription.lowercased()
-        return desc.contains("unavailable") || desc.contains("not available")
+        matches(error, codes: [
+            "PHPhotosErrorDomain": [3169, 3114, 3302, 3303],
+            NSURLErrorDomain: [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut],
+            NSCocoaErrorDomain: [NSFileNoSuchFileError, NSFileReadNoSuchFileError]
+        ], words: ["unavailable", "not available"])
     }
 
     private static func isDownloadCancelled(_ error: Error) -> Bool {
-        let ns = error as NSError
-        if ns.domain == "PHPhotosErrorDomain" && ns.code == 3054 {
-            return true
-        }
-        if ns.domain == NSCocoaErrorDomain && ns.code == NSUserCancelledError {
-            return true
-        }
-        let desc = ns.localizedDescription.lowercased()
-        return desc.contains("cancelled") || desc.contains("canceled")
+        matches(error, codes: [
+            "PHPhotosErrorDomain": [3072, 3054],
+            NSURLErrorDomain: [NSURLErrorCancelled],
+            NSCocoaErrorDomain: [NSUserCancelledError]
+        ], words: ["cancelled", "canceled"])
     }
 
     /// Detailed camera/lens/EXIF data is fetched only when a person opens Details.
@@ -457,7 +522,7 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
             throw UniversalScanError.unsupportedReference
         }
         let displayName = asset.displayName
-        return try await Self.withTimeout(seconds: allowNetwork ? 60 : 15) {
+        return try await Self.withTimeout(seconds: allowNetwork ? 60 : 15, name: displayName) {
             let request = CancellablePhotosRequest()
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
@@ -505,7 +570,7 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
               let photo = PhotoLibraryAssetCache.shared.asset(for: localIdentifier) ?? PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
             throw UniversalScanError.inaccessibleAsset(asset.displayName)
         }
-        return try await Self.withTimeout(seconds: allowNetwork ? 60 : 10) {
+        return try await Self.withTimeout(seconds: allowNetwork ? 60 : 10, name: asset.displayName) {
             let options = PHImageRequestOptions()
             options.deliveryMode = .highQualityFormat
             options.resizeMode = .exact
@@ -617,7 +682,7 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
         }
         // requestAVAsset and frame generation have no deadline of their own; an
         // unresponsive iCloud item must not hold the video pass.
-        return try await Self.withTimeout(seconds: allowNetwork ? 90 : 20) {
+        return try await Self.withTimeout(seconds: allowNetwork ? 90 : 20, name: asset.displayName) {
             let options = PHVideoRequestOptions()
             options.deliveryMode = .highQualityFormat
             options.isNetworkAccessAllowed = allowNetwork
@@ -707,6 +772,10 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
                 abandon?()
             }
         }
+        // Give up only when no data or download progress has arrived for a while.
+        let watch = PhotosStallWatch()
+        options.progressHandler = { _ in watch.touch() }
+        try await withStallTimeout(seconds: allowNetwork ? 60 : 15, name: name, watch: watch) { () async throws -> Void in
         let box = RequestBox()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -715,7 +784,7 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
                 let requestID = PHAssetResourceManager.default().requestData(
                     for: resource,
                     options: options,
-                    dataReceivedHandler: dataReceived,
+                    dataReceivedHandler: { data in watch.touch(); dataReceived(data) },
                     completionHandler: { error in
                         if let error {
                             if !allowNetwork && Self.isNetworkAccessRequired(error) {
@@ -736,6 +805,7 @@ public actor PhotoLibrarySourceAdapter: SourceAdapter, SimilarityImageProviding,
             }
         } onCancel: {
             box.cancel()
+        }
         }
     }
 

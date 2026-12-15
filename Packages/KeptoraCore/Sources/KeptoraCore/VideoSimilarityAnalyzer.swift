@@ -54,7 +54,8 @@ public actor VideoSimilarityAnalyzer {
         let features: [VNFeaturePrintObservation]
     }
 
-    public init() {}
+    private let fingerprintCache: MediaFingerprintDiskCache
+    public init(fingerprintCache: MediaFingerprintDiskCache = .shared) { self.fingerprintCache = fingerprintCache }
 
     public func analyze(
         assets: [UniversalMediaAsset],
@@ -153,7 +154,7 @@ public actor VideoSimilarityAnalyzer {
     }
 
     private func loadCachedSample(for asset: UniversalMediaAsset) async -> Signature? {
-        guard let entry = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.video),
+        guard let entry = await fingerprintCache.get(asset: asset, algorithm: MediaAnalysisVersion.video),
               let data = entry.featurePrintData,
               let sample = try? PropertyListDecoder().decode(CachedSample.self, from: data),
               let prints = try? NSKeyedUnarchiver.unarchivedObject(
@@ -173,7 +174,7 @@ public actor VideoSimilarityAnalyzer {
                 aspectRatio: signature.aspectRatio,
                 archivedFeaturePrints: archived
               )) else { return }
-        await MediaFingerprintDiskCache.shared.store(
+        await fingerprintCache.store(
             asset: asset,
             algorithm: MediaAnalysisVersion.video,
             entry: .init(assetID: asset.id, digest: "video-featureprints-v1", byteCount: Int64(payload.count), featurePrintData: payload)

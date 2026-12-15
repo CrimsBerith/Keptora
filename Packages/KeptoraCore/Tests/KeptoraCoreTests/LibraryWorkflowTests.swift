@@ -317,14 +317,14 @@ final class LibraryWorkflowTests: XCTestCase {
         let source = LibrarySource(id: "file", kind: .folder, displayName: "Downloads")
         let file = asset("f", bytes: 10).with(sourceID: source.id, reference: .file(URL(fileURLWithPath: "/Downloads/p.jpg")))
         let adapter = UnifiedLibraryAdapter(adapters: [WorkflowSource(source: .photos, items: [photos]), WorkflowSource(source: source, items: [file])])
-        let result = try await UniversalExactScanner().scan(adapter: adapter, allowNetwork: false, progress: { _, _, _ in })
+        let result = try await UniversalExactScanner(fingerprintCache: .isolatedForTesting()).scan(adapter: adapter, allowNetwork: false, progress: { _, _, _ in })
         XCTAssertEqual(result.groups.count, 1)
         XCTAssertEqual(Set(result.groups[0].assets.map(\.sourceID)), [LibrarySource.photos.id, source.id])
     }
 
     func testFullLibraryScanMeasuresSingletonsWithRealFingerprints() async throws {
         let source = WorkflowSource(source: .photos, items: [asset("one", bytes: 10).with(sourceID: LibrarySource.photos.id)])
-        let result = try await UniversalExactScanner().scan(adapter: source, allowNetwork: false, fingerprintAllAssets: true, progress: { _, _, _ in })
+        let result = try await UniversalExactScanner(fingerprintCache: .isolatedForTesting()).scan(adapter: source, allowNetwork: false, fingerprintAllAssets: true, progress: { _, _, _ in })
         XCTAssertEqual(result.fingerprintsByAssetID["one"]?.digest, "same")
         XCTAssertEqual(result.assets.count, 1); XCTAssertTrue(result.groups.isEmpty)
     }
@@ -335,14 +335,14 @@ final class LibraryWorkflowTests: XCTestCase {
         let still = asset("still", bytes: 10).with(sourceID: files.id)
         let adapter = UnifiedLibraryAdapter(adapters: [WorkflowSource(source: .photos, items: [live], fingerprint: .init(algorithm: "photos-family-sha256-v2", digest: "same", byteCount: 10)),
             WorkflowSource(source: files, items: [still])])
-        let result = try await UniversalExactScanner().scan(adapter: adapter, allowNetwork: false, progress: { _, _, _ in })
+        let result = try await UniversalExactScanner(fingerprintCache: .isolatedForTesting()).scan(adapter: adapter, allowNetwork: false, progress: { _, _, _ in })
         XCTAssertTrue(result.groups.isEmpty)
     }
     func testDistinctDimensionAssetsPrunedWithoutHashing() async throws {
         let photo1 = asset("p1").with(sourceID: LibrarySource.photos.id, pixelWidth: 1920, pixelHeight: 1080)
         let photo2 = asset("p2").with(sourceID: LibrarySource.photos.id, pixelWidth: 800, pixelHeight: 600)
         let adapter = UnifiedLibraryAdapter(adapters: [WorkflowSource(source: .photos, items: [photo1, photo2])])
-        let result = try await UniversalExactScanner().scan(adapter: adapter, allowNetwork: false, fingerprintAllAssets: false, progress: { _, _, _ in })
+        let result = try await UniversalExactScanner(fingerprintCache: .isolatedForTesting()).scan(adapter: adapter, allowNetwork: false, fingerprintAllAssets: false, progress: { _, _, _ in })
         XCTAssertTrue(result.groups.isEmpty)
         XCTAssertTrue(result.fingerprintsByAssetID["p1"]?.digest.hasPrefix("unique:") == true)
         XCTAssertTrue(result.fingerprintsByAssetID["p2"]?.digest.hasPrefix("unique:") == true)
@@ -409,6 +409,32 @@ final class LibraryWorkflowTests: XCTestCase {
         // Flag search
         XCTAssertTrue(SmartLibrarySearchMatcher.matches(asset: plainPhoto, query: "favori"))
         XCTAssertFalse(SmartLibrarySearchMatcher.matches(asset: travelAlbumPhoto, query: "favori"))
+    }
+
+    func testSmartSearchDayNeedsAMonthAndMonthNamesDoNotMatchLongerWords() {
+        var comps = DateComponents(); comps.year = 2024; comps.month = 4; comps.day = 14
+        let april14 = Calendar.current.date(from: comps) ?? Date()
+        let photo = UniversalMediaAsset(id: "april", sourceID: "photos", reference: .photoLibrary(localIdentifier: "april"),
+            displayName: "IMG_1001.JPG", mediaKind: .image, creationDate: april14,
+            context: MediaContext(captureDate: april14))
+        // A bare number is a day alone or beside a month, not beside another word.
+        XCTAssertTrue(SmartLibrarySearchMatcher.matches(asset: photo, query: "14"))
+        XCTAssertTrue(SmartLibrarySearchMatcher.matches(asset: photo, query: "14 nisan"))
+        XCTAssertFalse(SmartLibrarySearchMatcher.matches(asset: photo, query: "img 14"))
+        // "Nisanur" is a name, not April; a Turkish case ending still is.
+        XCTAssertFalse(SmartLibrarySearchMatcher.matches(asset: photo, query: "Nisanur"))
+        XCTAssertTrue(SmartLibrarySearchMatcher.matches(asset: photo, query: "Nisan'da"))
+        XCTAssertTrue(SmartLibrarySearchMatcher.matches(asset: photo, query: "april"))
+    }
+    func testSmartSearchMatchesOnlyFoldersBelowTheSourceRoot() {
+        let root = URL(fileURLWithPath: "/tmp/zzsourceroot")
+        let file = root.appendingPathComponent("Partiler/IMG_2002.JPG")
+        let photo = UniversalMediaAsset(id: "party", sourceID: "folder", reference: .file(file),
+            displayName: "IMG_2002.JPG", mediaKind: .image)
+        XCTAssertTrue(SmartLibrarySearchMatcher.matches(asset: photo, query: "partiler", sourceRoot: root))
+        XCTAssertFalse(SmartLibrarySearchMatcher.matches(asset: photo, query: "zzsourceroot", sourceRoot: root))
+        let prepared = SmartLibrarySearchMatcher.PreparedQuery("partiler")
+        XCTAssertTrue(prepared.matches(photo, sourceRoot: root))
     }
 
     // PhotoLibrarySourceAdapter is Apple-only; the Linux package build excludes it.

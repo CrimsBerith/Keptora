@@ -320,6 +320,36 @@ final class LibrarySessionInfrastructureTests: XCTestCase {
         let key2 = StableDigest.fnv1a64("volume-uuid-2:" + path)
         XCTAssertNotEqual(key1, key2)
     }
+    func testCheckpointArchiveNeverReplacesANewerCheckpointWithAnOlderOne() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let archive = LibraryCheckpointArchive()
+        _ = await archive.load(url: url, ticket: 1, sourceID: "fixture", allowNetwork: false)
+        let entry = UniversalScanCheckpoint.CompactEntry(assetID: "a", revision: "r", fingerprint: .init(digest: "d", byteCount: 1),
+                                                         byteCount: 1, requiresNetwork: false)
+        let newer = UniversalScanCheckpoint(sourceID: "fixture", allowNetwork: false, compactEntries: [entry, entry], sequence: 2)
+        let older = UniversalScanCheckpoint(sourceID: "fixture", allowNetwork: false, compactEntries: [entry], sequence: 1)
+        try await archive.save(newer, url: url, ticket: 1)
+        try await archive.save(older, url: url, ticket: 1)
+        let saved = try JSONDecoder().decode(UniversalScanCheckpoint.self, from: Data(contentsOf: url))
+        XCTAssertEqual(saved.sequence, 2); XCTAssertEqual(saved.compactEntries?.count, 2)
+        // A new run starts counting again.
+        let resumed = await archive.load(url: url, ticket: 2, sourceID: "fixture", allowNetwork: false)
+        XCTAssertEqual(resumed?.sequence, 2)
+        try await archive.save(older, url: url, ticket: 2)
+        XCTAssertEqual(try JSONDecoder().decode(UniversalScanCheckpoint.self, from: Data(contentsOf: url)).sequence, 1)
+    }
+    func testOlderFullCheckpointStillDecodesAndResumes() throws {
+        let source = item("a").with(modificationDate: .some(Date(timeIntervalSince1970: 100)))
+        let legacy = UniversalScanCheckpoint(sourceID: "fixture", allowNetwork: false, entries: [
+            .init(sourceAsset: source, fingerprintedAsset: source.with(byteCount: .some(10)), fingerprint: .init(digest: "d", byteCount: 10))])
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as? [String: Any])
+        json.removeValue(forKey: "compactEntries"); json.removeValue(forKey: "sequence")
+        let decoded = try JSONDecoder().decode(UniversalScanCheckpoint.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(decoded.sequence)
+        let resumable = try XCTUnwrap(decoded.resumableEntries.first)
+        XCTAssertEqual(resumable.assetID, "a"); XCTAssertEqual(resumable.byteCount, 10); XCTAssertNotNil(resumable.revision)
+    }
 }
 
 private struct FixedDigestSource: SourceAdapter {
@@ -340,5 +370,13 @@ private struct MutatingSource: SourceAdapter {
     func enumerateAssets() async throws -> [UniversalMediaAsset] { [] }
     func exactFingerprint(for asset: UniversalMediaAsset, allowNetwork: Bool, progress: @escaping @Sendable (Int64) -> Void) async throws -> UniversalExactFingerprint {
         try Data([9, 8, 7, 6]).write(to: url); return .init(digest: "changed", byteCount: 4)
+    }
+}
+
+extension MediaFingerprintDiskCache {
+    /// A cache in a fresh temporary file, so tests never read or write the person's real cache.
+    static func isolatedForTesting() -> MediaFingerprintDiskCache {
+        MediaFingerprintDiskCache(customCacheURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("keptora-test-cache-" + UUID().uuidString + ".cache"))
     }
 }

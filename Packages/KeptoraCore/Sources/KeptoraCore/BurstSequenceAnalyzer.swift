@@ -33,12 +33,19 @@ public struct BurstSequenceGroup: Identifiable, Hashable, Codable, Sendable {
 }
 
 /// Analyzer for detecting rapid sequential bursts and selecting the single sharpest keeper.
+///
+/// Capture time alone does not make a burst: photos taken seconds apart can show different
+/// subjects. A time cluster only becomes a burst where its members share the camera's burst ID,
+/// or where `isVisuallySimilar` confirms them; members that neither confirms are left out.
 public enum BurstSequenceAnalyzer: Sendable {
-    
+
     /// Groups images captured within `maximumInterval` (default: 2.5s) of adjacent photos.
+    /// - Parameter isVisuallySimilar: Visual evidence, such as membership of one similarity group.
+    ///   Without it, only photos that share a system burst ID are grouped.
     public static func analyzeBursts(
         assets: [UniversalMediaAsset],
-        maximumInterval: TimeInterval = 2.5
+        maximumInterval: TimeInterval = 2.5,
+        isVisuallySimilar: ((UniversalMediaAsset, UniversalMediaAsset) -> Bool)? = nil
     ) -> [BurstSequenceGroup] {
         let datedAssets = assets
             .filter {
@@ -90,7 +97,7 @@ public enum BurstSequenceAnalyzer: Sendable {
             clusters.append(currentCluster)
         }
         
-        return clusters.map { cluster in
+        return clusters.flatMap { confirmedMembers(of: $0, isVisuallySimilar: isVisuallySimilar) }.map { cluster in
             let sortedMembers = cluster.sorted(by: UniversalKeeperPolicy.prefersAsKeeper)
             
             let startTime = cluster.first.flatMap(eventDate(for:)) ?? Date()
@@ -104,6 +111,42 @@ public enum BurstSequenceAnalyzer: Sendable {
                 keeperID: sortedMembers.first?.id ?? "",
                 timeSpanSeconds: span
             )
+        }
+    }
+
+    /// Splits a time cluster into the parts that evidence ties together: a shared system burst ID
+    /// or a visual match. Parts keep capture order; single photos are dropped.
+    private static func confirmedMembers(
+        of cluster: [UniversalMediaAsset],
+        isVisuallySimilar: ((UniversalMediaAsset, UniversalMediaAsset) -> Bool)?
+    ) -> [[UniversalMediaAsset]] {
+        var parent = Array(cluster.indices)
+        func root(_ index: Int) -> Int {
+            var cursor = index
+            while parent[cursor] != cursor { cursor = parent[cursor] }
+            var node = index
+            while parent[node] != cursor { let next = parent[node]; parent[node] = cursor; node = next }
+            return cursor
+        }
+        for i in cluster.indices {
+            for j in cluster.indices where j > i {
+                let lhs = cluster[i], rhs = cluster[j]
+                let sameBurst = lhs.context?.burstID != nil && lhs.context?.burstID == rhs.context?.burstID
+                guard sameBurst || isVisuallySimilar?(lhs, rhs) == true else { continue }
+                let a = root(i), b = root(j)
+                if a != b { parent[max(a, b)] = min(a, b) }
+            }
+        }
+        var parts: [Int: [UniversalMediaAsset]] = [:]
+        var order: [Int] = []
+        for index in cluster.indices {
+            let key = root(index)
+            if parts[key] == nil { order.append(key) }
+            parts[key, default: []].append(cluster[index])
+        }
+        return order.compactMap { key in
+            guard let members = parts[key], members.count >= 2 else { return nil }
+            return members
         }
     }
 

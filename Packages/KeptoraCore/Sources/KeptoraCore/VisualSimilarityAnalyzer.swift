@@ -11,7 +11,14 @@ public actor VisualSimilarityAnalyzer {
     /// 64-bit difference hashes of analysed previews (similarity mode only). The exact pass
     /// uses them to skip full-original hashing of photos that cannot be byte-identical.
     public private(set) var coarseHashes: [String: UInt64] = [:]
-    public init() {}
+    private let fingerprintCache: MediaFingerprintDiskCache
+    /// Cache rows read by a prefetch, so the item's own analysis does not read them again.
+    private var prefetchedLookups: [String: CachedLookup] = [:]
+    private struct CachedLookup {
+        let quality: MediaFingerprintDiskCache.CacheEntry?
+        let visual: MediaFingerprintDiskCache.CacheEntry?
+    }
+    public init(fingerprintCache: MediaFingerprintDiskCache = .shared) { self.fingerprintCache = fingerprintCache }
 
     public func analyze(
         assets: [UniversalMediaAsset],
@@ -29,7 +36,8 @@ public actor VisualSimilarityAnalyzer {
         var clusters: [Cluster] = []
         skippedPreviewCount = 0
         metrics = .init()
-        qualityAssessments = [:]; issues = []; coarseHashes = [:]
+        qualityAssessments = [:]; issues = []; coarseHashes = [:]; prefetchedLookups = [:]
+        defer { prefetchedLookups = [:] }
         var bandIndex: [UInt32: Set<Int>] = [:]
         var timeIndex: [Int: Set<Int>] = [:]
         var burstIndex: [String: Set<Int>] = [:]
@@ -264,12 +272,25 @@ public actor VisualSimilarityAnalyzer {
         }
     }
 
-    /// Mirrors the cache checks in `descriptor` without unarchiving, so prefetch skips cached items.
-    private func hasCachedDescriptor(for asset: UniversalMediaAsset, similarityEnabled: Bool) async -> Bool {
-        if !similarityEnabled, let cached = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.quality), cached.quality != nil {
-            return true
+    /// The cache rows `descriptor` checks, read once per item: by its prefetch when it had one.
+    private func cachedLookup(for asset: UniversalMediaAsset, similarityEnabled: Bool) async -> CachedLookup {
+        if let known = prefetchedLookups.removeValue(forKey: asset.id) { return known }
+        // Without similarity only the quality row is used; with it, only the visual row.
+        if !similarityEnabled {
+            let quality = await fingerprintCache.get(asset: asset, algorithm: MediaAnalysisVersion.quality)
+            return CachedLookup(quality: quality, visual: nil)
         }
-        guard let cached = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.visual) else { return false }
+        let visual = await fingerprintCache.get(asset: asset, algorithm: MediaAnalysisVersion.visual)
+        return CachedLookup(quality: nil, visual: visual)
+    }
+
+    /// Mirrors the cache checks in `descriptor` without unarchiving, so prefetch skips cached items.
+    /// The rows it read are kept for that item's own analysis.
+    private func hasCachedDescriptor(for asset: UniversalMediaAsset, similarityEnabled: Bool) async -> Bool {
+        let lookup = await cachedLookup(for: asset, similarityEnabled: similarityEnabled)
+        prefetchedLookups[asset.id] = lookup
+        if !similarityEnabled, lookup.quality?.quality != nil { return true }
+        guard let cached = lookup.visual else { return false }
         return cached.coarseHash != nil && cached.quality != nil && cached.featurePrintData != nil
     }
 
@@ -277,11 +298,12 @@ public actor VisualSimilarityAnalyzer {
                             allowNetwork: Bool, similarityEnabled: Bool,
                             prefetched: Task<CGImage?, Error>? = nil) async throws -> (feature: VNFeaturePrintObservation?, hash: UInt64, quality: QualityAssessment) {
         let algorithm = similarityEnabled ? MediaAnalysisVersion.visual : MediaAnalysisVersion.quality
-        if !similarityEnabled, let cached = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: algorithm), let quality = cached.quality {
+        let lookup = await cachedLookup(for: asset, similarityEnabled: similarityEnabled)
+        if !similarityEnabled, let cached = lookup.quality, let quality = cached.quality {
             metrics.cacheHits += 1; return (nil, 0, quality)
         }
         if similarityEnabled,
-           let cached = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.visual),
+           let cached = lookup.visual,
            let hash = cached.coarseHash, let quality = cached.quality,
            let data = cached.featurePrintData,
            let feature = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data) {
@@ -308,7 +330,7 @@ public actor VisualSimilarityAnalyzer {
         var entry = MediaFingerprintDiskCache.CacheEntry(assetID: asset.id, digest: "", byteCount: asset.byteCount ?? 0,
                                                         coarseHash: value.1, featurePrintData: data)
         entry.quality = value.2
-        await MediaFingerprintDiskCache.shared.store(asset: asset, algorithm: algorithm, entry: entry)
+        await fingerprintCache.store(asset: asset, algorithm: algorithm, entry: entry)
         return (value.0, value.1, value.2)
     }
 

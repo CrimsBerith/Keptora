@@ -276,7 +276,10 @@ public enum UniversalKeeperPolicy: Sendable {
         if asset.isFavorite { score += 10_000 }
         if asset.hasAdjustments { score += 5_000 }
         if asset.isSharedLibraryAsset { score += 2_000 }
-        if asset.isHidden { score += 1_000 }
+        // Hidden items are already protected from selection, so they never need a bonus to stay.
+        // A small penalty keeps the visible copy as the keeper; a bonus made the hidden copy win
+        // and put the visible one up for removal.
+        if asset.isHidden { score -= 1 }
         if asset.context?.isScreenshot == true { score -= 3_000 }
         
         return score
@@ -301,8 +304,23 @@ public struct UniversalExactGroup: Identifiable, Hashable, Codable, Sendable {
     public var safeCopies: [UniversalMediaAsset] {
         assets.filter { $0.id != keeperID && !$0.isProtectedFromGlobalSelection }
     }
+    /// A file with more than one hard link keeps its bytes until every link is gone, so removing
+    /// one of its links frees nothing and is not counted.
     public var reclaimableBytes: Int64 {
-        safeCopies.reduce(0) { $0 + ($1.byteCount ?? 0) }
+        safeCopies.reduce(0) { total, item in
+            (item.fileRevision?.linkCount ?? 1) > 1 ? total : total + (item.byteCount ?? 0)
+        }
+    }
+
+    /// Hard links to one file are one physical copy. Keeps the first entry of each physical file, in
+    /// keeper order, so two links to the same inode are never offered against each other.
+    /// Items without a recorded file identity (Photos items) are all kept.
+    public static func distinctPhysicalCopies(_ assets: [UniversalMediaAsset]) -> [UniversalMediaAsset] {
+        var seen = Set<String>()
+        return assets.sorted(by: UniversalKeeperPolicy.prefersAsKeeper).filter { item in
+            guard case .file = item.reference, let identity = item.fileRevision?.physicalIdentity else { return true }
+            return seen.insert(identity).inserted
+        }
     }
 }
 
@@ -312,6 +330,12 @@ public struct UniversalSimilarityGroup: Identifiable, Hashable, Codable, Sendabl
 
     public let id: String
     public let assets: [UniversalMediaAsset]
+    /// The largest distance seen while the group formed. Its unit depends on `mediaKind` and
+    /// on the analyzer that made the group, so compare it only with groups of the same kind:
+    /// photo groups store the largest pairwise distance divided by the threshold it was checked
+    /// against (below 1 means within the threshold), while video groups store the largest raw
+    /// Vision feature-print distance, averaged over the sampled frames, between a member and the
+    /// group's first video. Exact duplicates are not similarity groups and have no distance.
     public let maximumDistance: Float
     public let mediaKind: UniversalMediaKind
     public let keeperID: String

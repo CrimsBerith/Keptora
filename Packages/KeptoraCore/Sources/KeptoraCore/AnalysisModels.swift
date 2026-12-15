@@ -115,7 +115,7 @@ public enum MediaRevisionPolicy {
         }
         // An overlapping root is a route, not a different content revision.
         if case .file(let url) = revision.reference {
-            revision = revision.with(reference: .file(url.standardizedFileURL.resolvingSymlinksInPath()))
+            revision = revision.with(reference: .file(ResolvedPathCache.shared.resolve(url)))
         }
         guard let data = try? encoder.encode(revision) else { return nil }
         return algorithm + ":" + data.base64EncodedString()
@@ -344,10 +344,24 @@ public struct LibraryReviewDecisions: Codable, Equatable, Sendable {
         let byGroup = candidatesByGroup(groups)
         return UnifiedLibraryAdapter.uniqueReferences(bursts.flatMap { byGroup[$0.id] ?? [] })
     }
+    /// Exact and similar copies. Bursts are left out: shots taken a moment apart can differ in
+    /// what matters (eyes open, a smile), so they are offered only through `burstSuggestions`.
     public func suggestedCandidates(_ groups: [LibraryReviewGroup]) -> [UniversalMediaAsset] {
         var seen = Set<String>()
-        return (exactSuggestions(groups) + similarSuggestions(groups) + burstSuggestions(groups))
+        return (exactSuggestions(groups) + similarSuggestions(groups))
             .filter { seen.insert($0.id).inserted }
+    }
+    /// Drops keeper choices whose group no longer exists, whose chosen item left the group, or
+    /// whose group changed since the choice (such a choice is no longer applied). Every saved
+    /// choice also shields its item from suggestions in other groups, so stale ones must go.
+    /// Call it only with the complete groups of a finished analysis: a partial result would
+    /// drop choices whose groups simply have not been found yet.
+    public mutating func pruneChoices(keepingGroupsIn groups: [LibraryReviewGroup]) {
+        let byID = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        choices = choices.filter { id, choice in
+            guard let group = byID[id], group.assets.contains(where: { $0.id == choice.keeperID }) else { return false }
+            return matches(choice, group: group)
+        }
     }
     /// Items about to be removed whose group's kept item is gone, so they may be the last copy.
     /// A group whose kept item is itself being removed is the person's own choice and is not reported.
@@ -370,11 +384,15 @@ public struct LibraryReviewBlock: Identifiable, Sendable {
     public let id: String
     public let assets: [UniversalMediaAsset]
     public let groups: [LibraryReviewGroup]
-    /// Build once per block rather than searching every group for every grid cell.
-    public var groupsByAsset: [String: [LibraryReviewGroup]] {
+    /// Built once per block rather than searching every group for every grid cell.
+    public let groupsByAsset: [String: [LibraryReviewGroup]]
+    init(id: String, assets: [UniversalMediaAsset], groups: [LibraryReviewGroup]) {
+        self.id = id
+        self.assets = assets
+        self.groups = groups
         var membership: [String: [LibraryReviewGroup]] = [:]
         for group in groups { for asset in group.assets { membership[asset.id, default: []].append(group) } }
-        return membership
+        self.groupsByAsset = membership
     }
     public var titleKey: String {
         if id == "quality" { return "Worth Reviewing" }

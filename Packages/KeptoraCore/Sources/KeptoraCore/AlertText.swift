@@ -7,13 +7,16 @@ public enum AlertText {
     /// Messages without a sentence break are used as the title alone.
     public static func split(_ message: String) -> (title: String, detail: String?) {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The earliest sentence break wins, whichever punctuation ends it.
+        var earliest: Range<String.Index>?
         for terminator in [". ", "! ", "? "] {
-            if let range = text.range(of: terminator) {
-                let title = String(text[..<range.lowerBound]) + String(terminator.prefix(1))
-                let detail = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                return (title, detail.isEmpty ? nil : detail)
+            if let range = text.range(of: terminator), earliest.map({ range.lowerBound < $0.lowerBound }) ?? true {
+                earliest = range
             }
         }
-        return (text, nil)
+        guard let range = earliest else { return (text, nil) }
+        let title = String(text[...range.lowerBound])
+        let detail = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (title, detail.isEmpty ? nil : detail)
     }
 }

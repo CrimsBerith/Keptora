@@ -50,7 +50,7 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
             .isRegularFileKey, .isDirectoryKey, .isHiddenKey, .fileSizeKey,
             .creationDateKey, .contentModificationDateKey,
             .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
-            .isSymbolicLinkKey
+            .isSymbolicLinkKey, .fileResourceIdentifierKey
         ]
         let issues = EnumerationIssues()
         guard let enumerator = FileManager.default.enumerator(
@@ -68,7 +68,10 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
             if filename.hasPrefix(".") && filename.lowercased().hasSuffix(".icloud") {
                 continue
             }
-            let dirFlags = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileResourceIdentifierKey])
+            // One read serves both the directory checks and the media fields; the enumerator
+            // has already prefetched these keys.
+            let valuesResult = Result { try url.resourceValues(forKeys: keys) }
+            let dirFlags = try? valuesResult.get()
             if dirFlags?.isSymbolicLink == true {
                 if dirFlags?.isDirectory == true { enumerator.skipDescendants() }
                 continue
@@ -87,21 +90,25 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
             let ext = url.pathExtension.lowercased()
             guard supportedExtensions.contains(ext), !configuration.excludesExtension(ext) else { continue }
             let values: URLResourceValues?
-            do { values = try url.resourceValues(forKeys: keys) }
+            do { values = try valuesResult.get() }
             catch { issues.append(url.lastPathComponent + ": " + error.localizedDescription); continue }
             guard values?.isRegularFile == true, values?.isSymbolicLink != true else { continue }
             let kind: UniversalMediaKind = SupportedMediaExtensions.videos.contains(ext) ? .video : .image
             let cloudOnly = values?.isUbiquitousItem == true && values?.ubiquitousItemDownloadingStatus == .notDownloaded
             let metadata = kind == .image && !cloudOnly ? PhotoMetadataExtractor.extract(from: url) : nil
+            let video: (width: Int, height: Int, duration: TimeInterval?)?
+            if kind == .video && !cloudOnly { video = await Self.videoInfo(url: url) } else { video = nil }
+            let revision = LibraryFileRevision.capture(at: url)
             assets.append(
                 UniversalMediaAsset(
-                    id: LibraryFileIdentity.assetID(for: url),
+                    id: LibraryFileIdentity.assetID(for: url, revision: revision),
                     sourceID: source.id,
                     reference: .file(url),
                     displayName: url.lastPathComponent,
                     mediaKind: kind,
                     byteCount: values?.fileSize.map { Int64($0) },
-                    pixelWidth: metadata?.pixelWidth ?? 0, pixelHeight: metadata?.pixelHeight ?? 0,
+                    pixelWidth: metadata?.pixelWidth ?? video?.width ?? 0, pixelHeight: metadata?.pixelHeight ?? video?.height ?? 0,
+                    duration: video?.duration,
                     creationDate: values?.creationDate,
                     modificationDate: values?.contentModificationDate,
                     requiresNetwork: cloudOnly,
@@ -109,7 +116,7 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
                         guard let lat = m.latitude, let lon = m.longitude else { return nil }
                         return MediaLocation(latitude: lat, longitude: lon)
                     }, captureDate: metadata?.dateCaptured, captureTimeIsReliable: metadata?.captureTimeIsReliable == true, camera: metadata?.cameraModel, isLivePhoto: metadata?.isLivePhoto == true, captureDateText: metadata?.dateCapturedText),
-                    fileRevision: LibraryFileRevision.capture(at: url)
+                    fileRevision: revision
                 )
             )
             if assets.count % max(25, batchSize) == 0 { await onBatch(assets) }
@@ -187,14 +194,52 @@ public actor FolderSourceAdapter: SourceAdapter, SimilarityImageProviding, Simil
         guard values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus != .current else { return }
         guard allowNetwork else { throw UniversalScanError.networkRequired(url.lastPathComponent) }
         try FileManager.default.startDownloadingUbiquitousItem(at: url)
-        for _ in 0..<120 {
+        // A large file can take minutes to arrive. Keep waiting while it makes progress;
+        // give up when nothing has arrived for a while, the provider reports an error, or
+        // the total time passes a cap scaled to the file's size.
+        let watchKeys: Set<URLResourceKey> = [.ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey,
+                                               .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
+        let clock = ContinuousClock()
+        let started = clock.now
+        var lastProgress = started
+        var lastAllocated: Int = -1
+        var totalCap: Duration = .seconds(120)
+        while true {
             try Task.checkCancellation()
             var refreshedURL = url
-            refreshedURL.removeCachedResourceValue(forKey: .ubiquitousItemDownloadingStatusKey)
-            let fresh = try refreshedURL.resourceValues(forKeys: keys)
+            for key in watchKeys { refreshedURL.removeCachedResourceValue(forKey: key) }
+            let fresh = try refreshedURL.resourceValues(forKeys: watchKeys)
             if fresh.ubiquitousItemDownloadingStatus == .current { return }
+            if let error = fresh.ubiquitousItemDownloadingError { throw error }
+            if let size = fresh.fileSize, size > 0 {
+                // About 1 MB/s at worst, between two minutes and an hour.
+                totalCap = .seconds(min(3_600, max(120, size / 1_000_000)))
+            }
+            let allocated = fresh.totalFileAllocatedSize ?? fresh.fileAllocatedSize ?? 0
+            let now = clock.now
+            if allocated > lastAllocated { lastAllocated = allocated; lastProgress = now }
+            if now - lastProgress > .seconds(30) || now - started > totalCap { break }
             try await Task.sleep(for: .milliseconds(250))
         }
         throw UniversalScanError.resourceUnavailable(url.lastPathComponent)
+    }
+
+    /// Duration and display size of a local video, so folder videos carry the same
+    /// facts as Photos videos for grouping and review. Missing values stay unknown.
+    static func videoInfo(url: URL) async -> (width: Int, height: Int, duration: TimeInterval?) {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+        var seconds: TimeInterval?
+        if let duration = try? await asset.load(.duration), duration.isNumeric {
+            let value = duration.seconds
+            if value.isFinite, value >= 0 { seconds = value }
+        }
+        var width = 0, height = 0
+        if let track = try? await asset.loadTracks(withMediaType: .video).first,
+           let loaded = try? await track.load(.naturalSize, .preferredTransform) {
+            let shown = loaded.0.applying(loaded.1)
+            let w = abs(shown.width), h = abs(shown.height)
+            if w.isFinite, h.isFinite, w < 1_000_000, h < 1_000_000 { width = Int(w.rounded()); height = Int(h.rounded()) }
+        }
+        return (width, height, seconds)
     }
 }

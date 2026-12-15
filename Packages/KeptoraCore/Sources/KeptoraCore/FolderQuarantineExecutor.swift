@@ -46,7 +46,8 @@ public actor FolderQuarantineExecutor {
 
         for selection in selections {
             guard !selection.asset.isProtectedFromGlobalSelection else {
-                throw UniversalScanError.cleanupNotPermitted("Keptora blocked removal of protected item: \(selection.asset.displayName)")
+                // Localized here with the name as an argument: an interpolated reason is never a catalogue key.
+                throw UniversalScanError.cleanupNotPermitted(L10n.format("Keptora blocked removal of protected item: %@", selection.asset.displayName))
             }
             guard case .file(let originalURL) = selection.asset.reference,
                   let relative = LibraryFileIdentity.relativePath(originalURL, root: root),
@@ -102,11 +103,20 @@ public actor FolderQuarantineExecutor {
                     }
                 }
                 try validateReviewed([reviewedAssets[index]])
+                let stampBefore = Self.verifiedStamp(at: operation.originalURL, revision: currentRev)
                 try await coordinatedMove(from: operation.originalURL, to: operation.quarantineURL)
                 completed.append(operation)
-                let afterMove = try await StreamingSHA256.file(at: operation.quarantineURL, progress: { _ in /* not reported */ })
-                guard afterMove.digest == operation.expectedDigest else {
-                    throw UniversalScanError.cleanupNotPermitted("A selected file changed while moving. The operation was rolled back.")
+                // A same-volume rename keeps the inode, size and modification time. When all three
+                // match the bytes just verified, hashing the file again proves nothing new.
+                let movedBytes: Int64
+                if beforeQuarantineMove == nil, let stampBefore, let after = LibraryFileContentStamp.capture(at: operation.quarantineURL), after == stampBefore {
+                    movedBytes = after.size
+                } else {
+                    let afterMove = try await StreamingSHA256.file(at: operation.quarantineURL, progress: { _ in /* not reported */ })
+                    guard afterMove.digest == operation.expectedDigest else {
+                        throw UniversalScanError.cleanupNotPermitted("A selected file changed while moving. The operation was rolled back.")
+                    }
+                    movedBytes = afterMove.byteCount
                 }
                 // Renaming one selected hard link changes the shared inode's ctime.
                 // The content remains bound to its reviewed digest for every entry.
@@ -118,7 +128,7 @@ public actor FolderQuarantineExecutor {
                     }
                 }
                 record.operations[index].state = .moved
-                record.operations[index].byteCount = afterMove.byteCount
+                record.operations[index].byteCount = movedBytes
                 try saveManifest(record)
             }
         } catch {
@@ -184,6 +194,9 @@ public actor FolderQuarantineExecutor {
                     let inRecovery = FileManager.default.fileExists(atPath: op.quarantineURL.path)
                     let atOriginal = FileManager.default.fileExists(atPath: op.originalURL.path)
                     if op.state == .restored && !inRecovery { continue }
+                    // Never moved (a rolled-back plan): the original was never in recovery,
+                    // so it is not a restored item and need not be checked.
+                    if op.state == .planned && !inRecovery && atOriginal { continue }
                     if !verifyContents {
                         if inRecovery { rebased.operations[i].needsAttention = atOriginal }
                         else if op.state == .moved { rebased.operations[i].needsAttention = true }
@@ -196,7 +209,7 @@ public actor FolderQuarantineExecutor {
                         rebased.operations[i].needsAttention = inRecovery && atOriginal
                     } else { rebased.operations[i].state = .interrupted; rebased.operations[i].needsAttention = true }
                 }
-                if rebased.operations.allSatisfy({ $0.state == .restored }) { rebased.restoredAt = rebased.restoredAt ?? Date() }
+                if Self.isFullyRestored(rebased.operations) { rebased.restoredAt = rebased.restoredAt ?? Date() }
                 if rebased != record { try saveManifest(rebased) }
                 records.append(rebased)
             } catch is CancellationError { throw CancellationError() }
@@ -222,11 +235,13 @@ public actor FolderQuarantineExecutor {
             let inRecovery = FileManager.default.fileExists(atPath: operation.quarantineURL.path)
             let atOriginal = FileManager.default.fileExists(atPath: operation.originalURL.path)
             if operation.state == .restored && !inRecovery { continue }
+            // Already back at its original path (a never-moved plan or an earlier partial
+            // restore): nothing to move, and an edit made there since is the person's own.
+            if !inRecovery && atOriginal { continue }
             guard inRecovery != atOriginal else {
                 throw UniversalScanError.cleanupNotPermitted("Restore stopped because an original path is occupied or quarantine content is missing.")
             }
-            // A crash halfway through restore is resumable if originals match.
-            let targetURL = inRecovery ? operation.quarantineURL : operation.originalURL
+            let targetURL = operation.quarantineURL
             let fresh = try await StreamingSHA256.file(at: targetURL, progress: { _ in /* restore verification reports no progress */ })
             guard fresh.digest == operation.expectedDigest else {
                 throw UniversalScanError.cleanupNotPermitted("Restore stopped because recovery content changed.")
@@ -258,18 +273,29 @@ public actor FolderQuarantineExecutor {
                 guard !FileManager.default.fileExists(atPath: operation.originalURL.path) else {
                     throw UnifiedLibraryError.selectionChanged
                 }
+                let stampBefore = Self.verifiedStamp(at: operation.quarantineURL, revision: currentRevision)
                 try await coordinatedMove(from: operation.quarantineURL, to: operation.originalURL)
                 completed.append(operation)
                 try await afterRestoreMove?(operation, position)
-                let after = try await StreamingSHA256.file(at: operation.originalURL, progress: { _ in /* not reported */ })
-                guard after.digest == operation.expectedDigest else { throw UnifiedLibraryError.selectionChanged }
+                if afterRestoreMove == nil, let stampBefore, LibraryFileContentStamp.capture(at: operation.originalURL) == stampBefore {
+                    // Same inode, size and modification time as the bytes verified before the move.
+                } else {
+                    let after = try await StreamingSHA256.file(at: operation.originalURL, progress: { _ in /* not reported */ })
+                    guard after.digest == operation.expectedDigest else { throw UnifiedLibraryError.selectionChanged }
+                }
                 if let index = restored.operations.firstIndex(where: { $0.id == operation.id }) { restored.operations[index].state = .restored }
                 // A durable partial restore must not claim every operation is complete.
                 restored.restoredAt = nil
                 try saveManifest(restored)
             }
-            for i in restored.operations.indices { restored.operations[i].state = .restored; restored.operations[i].needsAttention = false }
-            restored.restoredAt = Date()
+            // A plan that was never moved stays planned; it was not restored.
+            for i in restored.operations.indices {
+                let op = restored.operations[i]
+                let neverMoved = op.state == .planned && !FileManager.default.fileExists(atPath: op.quarantineURL.path)
+                if !neverMoved { restored.operations[i].state = .restored }
+                restored.operations[i].needsAttention = false
+            }
+            restored.restoredAt = Self.isFullyRestored(restored.operations) ? Date() : nil
             try saveManifest(restored)
         } catch {
             var rollbackFailed = false
@@ -319,7 +345,7 @@ public actor FolderQuarantineExecutor {
                 record.operations[i].needsAttention = !valid || (inRecovery && atOriginal)
             }
         }
-        if !isQuarantineRollback && record.operations.allSatisfy({ $0.state == .restored && $0.needsAttention != true }) {
+        if !isQuarantineRollback && record.operations.allSatisfy({ $0.needsAttention != true }) && Self.isFullyRestored(record.operations) {
             record.restoredAt = Date()
         }
     }
@@ -330,6 +356,18 @@ public actor FolderQuarantineExecutor {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONEncoder().encode(record).write(to: directory.appendingPathComponent("recovery.json"), options: .atomic)
     }
+    /// Every item is back where it was, counting never-moved plans, and at least one was restored.
+    static func isFullyRestored(_ operations: [FolderQuarantineOperation]) -> Bool {
+        operations.allSatisfy { $0.state == .restored || $0.state == .planned } && operations.contains { $0.state == .restored }
+    }
+
+    /// The content stamp of a file whose revision still equals the one just verified, or nil.
+    private static func verifiedStamp(at url: URL, revision: LibraryFileRevision?) -> LibraryFileContentStamp? {
+        guard let revision, let stamp = LibraryFileContentStamp.capture(at: url),
+              LibraryFileRevision.capture(at: url) == revision else { return nil }
+        return stamp
+    }
+
     static func volumeNumber(of url: URL) -> UInt64? {
         guard let value = try? FileManager.default.attributesOfItem(atPath: url.path)[.systemNumber] else { return nil }
         return (value as? NSNumber)?.uint64Value ?? (value as? UInt64) ?? (value as? Int).map(UInt64.init)

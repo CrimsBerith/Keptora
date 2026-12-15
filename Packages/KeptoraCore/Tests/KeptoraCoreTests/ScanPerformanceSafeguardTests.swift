@@ -19,7 +19,7 @@ final class ScanPerformanceSafeguardTests: XCTestCase {
             second.id: "same-full-content",
             different.id: "different-full-content"
         ])
-        let scanner = UniversalExactScanner()
+        let scanner = UniversalExactScanner(fingerprintCache: .isolatedForTesting())
         let result = try await scanner.scan(
             adapter: adapter,
             allowNetwork: false,

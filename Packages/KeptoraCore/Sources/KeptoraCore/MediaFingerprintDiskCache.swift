@@ -67,8 +67,15 @@ public actor MediaFingerprintDiskCache {
         _ = openIfNeeded()
     }
 
-    public func get(asset: UniversalMediaAsset, algorithm: String) async -> CacheEntry? {
-        guard let key = Self.storageKey(for: asset, algorithm: algorithm), openIfNeeded() else { return nil }
+    /// The storage key (JSON plus SHA-256) is built before reaching the actor, so concurrent
+    /// lookups do not queue behind each other's key encoding.
+    public nonisolated func get(asset: UniversalMediaAsset, algorithm: String) async -> CacheEntry? {
+        guard let key = Self.storageKey(for: asset, algorithm: algorithm) else { return nil }
+        return await entry(forStorageKey: key)
+    }
+
+    private func entry(forStorageKey key: String) -> CacheEntry? {
+        guard openIfNeeded() else { return nil }
         let row: (meta: Data, feature: Data?)? = withStatement("SELECT meta, feature FROM entries WHERE key = ?") { statement -> (meta: Data, feature: Data?)? in
             sqlite3_bind_text(statement, 1, key, -1, Self.transient)
             guard sqlite3_step(statement) == SQLITE_ROW, let meta = Self.blob(statement, 0) else { return nil }
@@ -79,12 +86,17 @@ public actor MediaFingerprintDiskCache {
         return meta.with(featurePrintData: row.feature)
     }
 
-    public func store(
+    public nonisolated func store(
         asset: UniversalMediaAsset,
         algorithm: String,
         entry: CacheEntry
     ) async {
-        guard let key = Self.storageKey(for: asset, algorithm: algorithm), openIfNeeded(),
+        guard let key = Self.storageKey(for: asset, algorithm: algorithm) else { return }
+        await store(storageKey: key, entry: entry)
+    }
+
+    private func store(storageKey key: String, entry: CacheEntry) {
+        guard openIfNeeded(),
               let meta = try? encoder.encode(entry.with(featurePrintData: nil)) else { return }
         let cost = Self.cost(key: key, entry: entry)
         let previousCost: Int? = withStatement("SELECT cost FROM entries WHERE key = ?") { statement -> Int? in
@@ -231,11 +243,25 @@ public actor MediaFingerprintDiskCache {
 
     private func commit() {
         guard inTransaction else { return }
-        if !exec("COMMIT") {
+        let committed = exec("COMMIT")
+        if !committed {
             _ = exec("ROLLBACK")
         }
         inTransaction = false
         pendingWrites = 0
+        // A rollback undoes the batch's inserts and evictions; the running totals must follow.
+        if !committed { reloadTotals() }
+    }
+
+    private func reloadTotals() {
+        let totals: (Int, Int)? = withStatement("SELECT COUNT(*), COALESCE(SUM(cost), 0) FROM entries") { statement -> (Int, Int)? in
+            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            return (Int(sqlite3_column_int64(statement, 0)), Int(sqlite3_column_int64(statement, 1)))
+        }
+        if let totals {
+            entryCount = totals.0
+            totalCost = totals.1
+        }
     }
 
     /// Keep read access ticks in memory. Persist them in batches so a cache hit stays read-only.
@@ -356,20 +382,29 @@ public actor MediaFingerprintDiskCache {
         await ensureLoaded()
     }
 
-    public func get(asset: UniversalMediaAsset, algorithm: String) async -> CacheEntry? {
+    public nonisolated func get(asset: UniversalMediaAsset, algorithm: String) async -> CacheEntry? {
+        guard let key = Self.storageKey(for: asset, algorithm: algorithm) else { return nil }
+        return await entry(forStorageKey: key)
+    }
+
+    private func entry(forStorageKey key: String) async -> CacheEntry? {
         await ensureLoaded()
-        guard let key = Self.storageKey(for: asset, algorithm: algorithm), let entry = entries[key] else { return nil }
+        guard let entry = entries[key] else { return nil }
         touch(key)
         return entry
     }
 
-    public func store(
+    public nonisolated func store(
         asset: UniversalMediaAsset,
         algorithm: String,
         entry: CacheEntry
     ) async {
-        await ensureLoaded()
         guard let key = Self.storageKey(for: asset, algorithm: algorithm) else { return }
+        await store(storageKey: key, entry: entry)
+    }
+
+    private func store(storageKey key: String, entry: CacheEntry) async {
+        await ensureLoaded()
         if let previous = entries[key] { currentCost -= cost(key: key, entry: previous) }
         entries[key] = entry
         currentCost += cost(key: key, entry: entry)

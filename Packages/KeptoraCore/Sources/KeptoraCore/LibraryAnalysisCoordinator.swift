@@ -47,7 +47,14 @@ public actor LibraryAnalysisCoordinator {
     private let receive: @Sendable (LibraryAnalysisUpdate) async -> Void
     private var configuration = LibraryConfiguration()
     private var control: LibraryAnalysisControl?
-    public init(receive: @escaping @Sendable (LibraryAnalysisUpdate) async -> Void) { self.receive = receive }
+    private let fingerprintCache: MediaFingerprintDiskCache
+    /// - Parameter fingerprintCache: Where analysis results are cached between scans. Tests pass
+    ///   their own cache so they never read or write the person's real one.
+    public init(fingerprintCache: MediaFingerprintDiskCache = .shared,
+                receive: @escaping @Sendable (LibraryAnalysisUpdate) async -> Void) {
+        self.fingerprintCache = fingerprintCache
+        self.receive = receive
+    }
 
     private func progress(_ stage: AnalysisStage, done: Int, total: Int) async {
         guard session.stages[stage]?.isTerminal != true else { return }
@@ -77,7 +84,8 @@ public actor LibraryAnalysisCoordinator {
         self.session = AnalysisSessionProgress()
         lastProgress.removeAll(); lastProcessed.removeAll()
         // Decode the fingerprint cache while the catalogue loads instead of on the first lookup.
-        Task.detached(priority: .utility) { await MediaFingerprintDiskCache.shared.prewarm() }
+        let cache = fingerprintCache
+        Task.detached(priority: .utility) { await cache.prewarm() }
         try await control?.waitIfPaused()
         await progress(.catalogue, done: 0, total: 0)
         // When the caller already shows a catalogue, partial snapshots only shrink it and make
@@ -92,9 +100,14 @@ public actor LibraryAnalysisCoordinator {
         let catalogueStatus = AnalysisStageProgress(status: coverage.contains { $0.error != nil } ? .partial : .completed,
                                                    processed: assets.count, total: assets.count)
         session.update(.catalogue, catalogueStatus); await receive(.progress(.catalogue, catalogueStatus))
-        let bursts = BurstSequenceAnalyzer.analyzeBursts(assets: assets)
-        if !bursts.isEmpty {
-            await receive(.bursts(bursts))
+        // Capture time alone is not evidence of a burst. Before the photo pass has visual
+        // evidence, only photos that share the camera's burst ID are grouped; the photo pass
+        // publishes the full result. Bursts are a similarity finding, so they follow its setting.
+        if configuration.similarityEnabled {
+            let bursts = BurstSequenceAnalyzer.analyzeBursts(assets: assets)
+            if !bursts.isEmpty { await receive(.bursts(configuredBursts(bursts, quality: [:]))) }
+        } else {
+            await receive(.bursts([]))
         }
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
@@ -111,17 +124,17 @@ public actor LibraryAnalysisCoordinator {
             // Results first: writing the cache can take a while on large libraries and must
             // not hold the UI at 100%.
             await receive(.finished(session))
-            await MediaFingerprintDiskCache.shared.persistToDisk()
+            await fingerprintCache.persistToDisk()
         } catch {
             session.cancel()
-            await MediaFingerprintDiskCache.shared.persistToDisk()
+            await fingerprintCache.persistToDisk()
             throw error
         }
     }
     private func exact(_ assets: [UniversalMediaAsset], adapter: UnifiedLibraryAdapter, allowNetwork: Bool,
                        checkpoint: UniversalScanCheckpoint?, checkpointUpdate: @escaping @Sendable (UniversalScanCheckpoint) -> Void) async throws {
         do {
-            let scanner = UniversalExactScanner()
+            let scanner = UniversalExactScanner(fingerprintCache: fingerprintCache)
             let gate = AnalysisProgressGate()
             let result = try await scanner.scan(adapter: adapter, allowNetwork: allowNetwork,
                 fingerprintAllAssets: false, preloadedAssets: assets, resuming: checkpoint, control: control,
@@ -137,7 +150,7 @@ public actor LibraryAnalysisCoordinator {
         catch { await fail(.exact, error: error) }
     }
     private func photos(_ assets: [UniversalMediaAsset], adapter: UnifiedLibraryAdapter, allowNetwork: Bool) async throws {
-        let analyzer = VisualSimilarityAnalyzer()
+        let analyzer = VisualSimilarityAnalyzer(fingerprintCache: fingerprintCache)
         let gate = AnalysisProgressGate()
         do {
             let groups = try await analyzer.analyze(assets: assets, provider: adapter, allowNetwork: allowNetwork,
@@ -149,8 +162,10 @@ public actor LibraryAnalysisCoordinator {
                 }
             try Task.checkCancellation()
             let issues = await analyzer.issues
+            let quality = await analyzer.qualityAssessments
             await complete(.photos, count: assets.filter { $0.mediaKind == .image }.count, issues: issues)
-            await receive(.photos(configuredSimilar(groups), await analyzer.qualityAssessments, issues))
+            await receive(.photos(configuredSimilar(groups), quality, issues))
+            if configuration.similarityEnabled { await publishBursts(assets, similar: groups, quality: quality) }
             await receive(.metrics(.photos, await analyzer.metrics))
         } catch is CancellationError { throw CancellationError() }
         catch { await fail(.photos, error: error) }
@@ -168,7 +183,7 @@ public actor LibraryAnalysisCoordinator {
         await receive(.findings(quality, issues))
     }
     private func videos(_ assets: [UniversalMediaAsset], adapter: UnifiedLibraryAdapter, allowNetwork: Bool) async throws {
-        let analyzer = VideoSimilarityAnalyzer()
+        let analyzer = VideoSimilarityAnalyzer(fingerprintCache: fingerprintCache)
         let gate = AnalysisProgressGate()
         do {
             let groups = try await analyzer.analyze(assets: assets, provider: adapter, allowNetwork: allowNetwork, control: control) { done, total in
@@ -184,6 +199,30 @@ public actor LibraryAnalysisCoordinator {
     }
     private func configuredExact(_ groups: [UniversalExactGroup]) -> [UniversalExactGroup] {
         groups.map { .init(digest: $0.digest, assets: $0.assets, keeperID: configuration.keeperID(in: $0.assets)) }
+    }
+    /// Bursts confirmed by a shared burst ID or by membership of one visual similarity group.
+    private func publishBursts(_ assets: [UniversalMediaAsset], similar groups: [UniversalSimilarityGroup],
+                               quality: [String: QualityAssessment]) async {
+        var membership: [String: Set<Int>] = [:]
+        for (index, group) in groups.enumerated() {
+            for item in group.assets { membership[item.id, default: []].insert(index) }
+        }
+        let bursts = BurstSequenceAnalyzer.analyzeBursts(assets: assets, isVisuallySimilar: { lhs, rhs in
+            guard let a = membership[lhs.id], let b = membership[rhs.id] else { return false }
+            return !a.isDisjoint(with: b)
+        })
+        await receive(.bursts(configuredBursts(bursts, quality: quality)))
+    }
+    /// The burst keeper follows the person's keeper setting, like every other group.
+    private func configuredBursts(_ bursts: [BurstSequenceGroup], quality: [String: QualityAssessment]) -> [BurstSequenceGroup] {
+        bursts.map { burst in
+            let keeperID = configuration.keeperID(in: burst.assets, recommendedKeeperID: burst.keeperID, quality: quality) ?? burst.keeperID
+            var ordered = burst.assets
+            if let index = ordered.firstIndex(where: { $0.id == keeperID }), index > 0 {
+                ordered.insert(ordered.remove(at: index), at: 0)
+            }
+            return BurstSequenceGroup(id: burst.id, assets: ordered, keeperID: keeperID, timeSpanSeconds: burst.timeSpanSeconds)
+        }
     }
     private func configuredSimilar(_ groups: [UniversalSimilarityGroup]) -> [UniversalSimilarityGroup] {
         guard configuration.similarityEnabled else { return [] }

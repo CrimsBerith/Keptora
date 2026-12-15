@@ -31,4 +31,13 @@ final class AlertTextTests: XCTestCase {
         XCTAssertEqual(parts.title, "Cannot open IMG_1024.HEIC.")
         XCTAssertEqual(parts.detail, "Try again.")
     }
+
+    func testEarliestSentenceBreakWinsWhateverItsPunctuation() {
+        let question = AlertText.split("Keep the original? It will stay in the recovery folder. Nothing was removed.")
+        XCTAssertEqual(question.title, "Keep the original?")
+        XCTAssertEqual(question.detail, "It will stay in the recovery folder. Nothing was removed.")
+        let exclamation = AlertText.split("Done! Two items moved. One stayed.")
+        XCTAssertEqual(exclamation.title, "Done!")
+        XCTAssertEqual(exclamation.detail, "Two items moved. One stayed.")
+    }
 }
