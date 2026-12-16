@@ -48,14 +48,14 @@ jobs:
     container: swift:6.0.3
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Shared catalogue, selection, quality and cache policies
         run: swift test --package-path Packages/KeptoraCore --parallel
   visual-assets:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -83,7 +83,7 @@ jobs:
     # instead of a separate runner building the Mac app again.
     timeout-minutes: 55
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchain
         run: |
           xcodebuild -version
@@ -181,7 +181,7 @@ jobs:
     # tests (up to 10 min) do not fit in 35 minutes on macos-26 runners.
     timeout-minutes: 55
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchain
         run: |
           xcodebuild -version
