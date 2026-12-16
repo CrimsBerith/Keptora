@@ -126,7 +126,9 @@ final class BulkCleanupPolicyTests: XCTestCase {
         let burst = BurstSequenceGroup(id: "burst:1", assets: [keeper, copy, favorite], keeperID: keeper.id, timeSpanSeconds: 1)
         let groups = LibraryReviewGroup.combined(exact: [], similar: [], bursts: [burst])
 
-        XCTAssertEqual(LibraryReviewDecisions().suggestedCandidates(groups).map(\.id), [copy.id])
+        XCTAssertEqual(LibraryReviewDecisions().burstSuggestions(groups).map(\.id), [copy.id])
+        // Burst shots are offered only on their own, never with exact and similar copies.
+        XCTAssertTrue(LibraryReviewDecisions().suggestedCandidates(groups).isEmpty)
     }
     func testRemovalReportsCopiesWhoseKeptItemIsGone() {
         let keeper = item("keeper"), copy = item("copy"), other = item("other-keeper"), otherCopy = item("other-copy")
@@ -327,6 +329,61 @@ final class BulkCleanupPolicyTests: XCTestCase {
         let inAlbum = favorited.with(hasAlbumMembership: true)
         let hitInAlbum = await cache.get(asset: inAlbum, algorithm: "exact")
         XCTAssertEqual(hitInAlbum?.digest, "hash123", "Adding to album must not invalidate fingerprint disk cache")
+    }
+
+    // MARK: Bursts need evidence beyond capture time
+
+    private func shot(_ id: String, second: Double, burstID: String? = nil) -> UniversalMediaAsset {
+        let date = Date(timeIntervalSince1970: 1_700_000_000 + second)
+        return item(id).with(context: .some(MediaContext(captureDate: date, captureTimeIsReliable: true, burstID: burstID)))
+    }
+    func testPhotosTakenSecondsApartAreNotABurstWithoutBurstIDOrVisualMatch() {
+        let shots = [shot("a", second: 0), shot("b", second: 1), shot("c", second: 2)]
+        XCTAssertTrue(BurstSequenceAnalyzer.analyzeBursts(assets: shots).isEmpty)
+        XCTAssertTrue(BurstSequenceAnalyzer.analyzeBursts(assets: shots, isVisuallySimilar: { _, _ in false }).isEmpty)
+    }
+    func testBurstKeepsOnlyMembersTiedBySystemBurstIDOrVisualMatch() {
+        let byID = [shot("a", second: 0), shot("b", second: 1, burstID: "camera"), shot("c", second: 2, burstID: "camera")]
+        XCTAssertEqual(BurstSequenceAnalyzer.analyzeBursts(assets: byID).map { Set($0.assets.map(\.id)) }, [["b", "c"]])
+
+        let byLook = [shot("a", second: 0), shot("b", second: 1), shot("c", second: 2)]
+        let bursts = BurstSequenceAnalyzer.analyzeBursts(assets: byLook, isVisuallySimilar: { lhs, rhs in
+            Set([lhs.id, rhs.id]) == ["a", "b"]
+        })
+        XCTAssertEqual(bursts.map { Set($0.assets.map(\.id)) }, [["a", "b"]])
+    }
+
+    // MARK: Keeper and physical copies
+
+    func testHiddenCopyGetsNoKeeperBonusAndVisibleCopyStays() {
+        let visible = item("visible"), hidden = item("hidden").with(isHidden: true)
+        XCTAssertLessThan(UniversalKeeperPolicy.qualityScore(for: hidden), UniversalKeeperPolicy.qualityScore(for: visible))
+        let group = UniversalExactGroup(digest: "same", assets: [hidden, visible])
+        XCTAssertEqual(group.keeperID, visible.id)
+        // The hidden copy is protected and the visible one is kept, so nothing is offered for removal.
+        XCTAssertTrue(group.safeCopies.isEmpty)
+    }
+    func testHardLinksToOneFileAreOnePhysicalCopyAndFreeNothing() {
+        let shared = LibraryFileRevision(physicalIdentity: "inode-1", changeToken: "t", linkCount: 2)
+        let first = item("link-a").with(fileRevision: .some(shared)), second = item("link-b").with(fileRevision: .some(shared))
+        XCTAssertEqual(UniversalExactGroup.distinctPhysicalCopies([first, second]).count, 1)
+        XCTAssertNil(UniversalExactScanner.exactGroup(digest: "same", members: [first, second]))
+
+        let separate = item("separate")
+        let group = UniversalExactGroup(digest: "same", assets: [separate, first], keeperID: separate.id)
+        XCTAssertEqual(group.safeCopies.map(\.id), [first.id])
+        XCTAssertEqual(group.reclaimableBytes, 0, "Removing one link of a file with another link frees no space")
+    }
+    func testPruneDropsKeeperChoicesWhoseGroupIsGone() {
+        let keeper = item("keeper"), copy = item("copy")
+        let group = LibraryReviewGroup.combined(exact: [UniversalExactGroup(digest: "a", assets: [keeper, copy], keeperID: keeper.id)], similar: [])
+        var decisions = LibraryReviewDecisions()
+        decisions.keep(copy.id, in: group[0])
+        XCTAssertTrue(decisions.hasUserKeeper(in: group[0]))
+        decisions.pruneChoices(keepingGroupsIn: group)
+        XCTAssertTrue(decisions.hasUserKeeper(in: group[0]), "A choice for a group that still exists stays")
+        decisions.pruneChoices(keepingGroupsIn: [])
+        XCTAssertFalse(decisions.hasUserKeeper(in: group[0]))
     }
 }
 

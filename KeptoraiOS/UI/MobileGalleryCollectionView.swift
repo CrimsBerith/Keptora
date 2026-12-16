@@ -146,6 +146,10 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
     private var dataSource: UICollectionViewDiffableDataSource<Section, Item>?
     private var configuration: MobileGalleryCollectionView?
     private var appliedStructureVersion: Int?
+    /// Identifiers of the last applied snapshot. A new structure version often carries the same
+    /// items (scan progress, filter-current flips); then the snapshot is not applied again.
+    private var appliedSections: [Section] = []
+    private var appliedItems: [Item] = []
     private var entries: [Item: MobileGalleryEntry] = [:]
     private var entryByAssetID: [String: MobileGalleryEntry] = [:]
     private var minimumCellWidth: CGFloat = 106
@@ -229,6 +233,13 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
         }
         entries = newEntries
         entryByAssetID = byAsset
+        let sections = snapshot.sectionIdentifiers
+        let items = snapshot.itemIdentifiers
+        // Same sections and items in the same order: the cells on screen stay, and
+        // `refreshVisibleCells` (plus `willDisplay` for prepared cells) redraws their content.
+        guard sections != appliedSections || items != appliedItems else { return }
+        appliedSections = sections
+        appliedItems = items
         dataSource.apply(snapshot, animatingDifferences: false)
         invalidateSelfSizingLayout()
     }
@@ -393,6 +404,14 @@ final class MobileGalleryCoordinator: NSObject, UICollectionViewDelegate, UIColl
     private func entry(at indexPath: IndexPath) -> MobileGalleryEntry? {
         guard let item = dataSource?.itemIdentifier(for: indexPath), case .asset = item else { return nil }
         return entries[item]
+    }
+
+    /// Prefetching prepares cells before they scroll in, and `refreshVisibleCells` only reaches
+    /// cells already on screen. Bring a prepared cell's selection and badges up to date here.
+    func collectionView(_ _: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        guard let item = dataSource?.itemIdentifier(for: indexPath), case .asset = item,
+              let assetCell = cell as? MobileGalleryAssetCell else { return }
+        configureAsset(assetCell, item: item)
     }
 
     func collectionView(_ _: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
@@ -856,13 +875,27 @@ final class MobileGalleryThumbnailLoader {
     }
 
     private var prefetchTasks: [String: Task<Void, Never>] = [:]
+    /// Folder thumbnails decoded ahead of the scroll position, keyed by asset ID. Capped so
+    /// prefetching never crowds out the requests of cells already on screen.
+    private var filePrefetchTokens: [String: Token] = [:]
+    private static let maximumFilePrefetches = 24
 
     func startCaching(_ assets: [UniversalMediaAsset]) {
         var photos: [PHAsset] = []
         var missing: [String] = []
         for asset in assets {
-            guard case .photoLibrary(let identifier) = asset.reference, cachedImage(for: asset) == nil else { continue }
-            if let photo = cachedPHAsset(identifier) { photos.append(photo) } else if prefetchTasks[identifier] == nil { missing.append(identifier) }
+            guard cachedImage(for: asset) == nil else { continue }
+            switch asset.reference {
+            case .photoLibrary(let identifier):
+                if let photo = cachedPHAsset(identifier) { photos.append(photo) } else if prefetchTasks[identifier] == nil { missing.append(identifier) }
+            case .file:
+                let id = asset.id
+                guard filePrefetchTokens[id] == nil, filePrefetchTokens.count < Self.maximumFilePrefetches else { continue }
+                // The request stores the decoded image in `MobileThumbnailCache`; the cell finds it there.
+                filePrefetchTokens[id] = requestImage(for: asset) { [weak self] _, isFinal in
+                    if isFinal { self?.filePrefetchTokens.removeValue(forKey: id) }
+                }
+            }
         }
         if !photos.isEmpty {
             manager.startCachingImages(for: photos, targetSize: targetSize, contentMode: .aspectFill, options: options)
@@ -892,6 +925,7 @@ final class MobileGalleryThumbnailLoader {
     func stopCaching(_ assets: [UniversalMediaAsset]) {
         var photos: [PHAsset] = []
         for asset in assets {
+            filePrefetchTokens.removeValue(forKey: asset.id)?.cancel()
             guard case .photoLibrary(let identifier) = asset.reference else { continue }
             prefetchTasks.removeValue(forKey: identifier)?.cancel()
             if let photo = MobilePHAssetCache.shared.asset(for: identifier) {
@@ -900,6 +934,16 @@ final class MobileGalleryThumbnailLoader {
         }
         guard !photos.isEmpty else { return }
         manager.stopCachingImages(for: photos, targetSize: targetSize, contentMode: .aspectFill, options: options)
+    }
+
+    /// Drops every prefetched image PhotoKit holds for the grid and cancels pending prefetches
+    /// (Settings ▸ Clear Cache).
+    func stopCachingAll() {
+        for task in prefetchTasks.values { task.cancel() }
+        prefetchTasks.removeAll()
+        for token in filePrefetchTokens.values { token.cancel() }
+        filePrefetchTokens.removeAll()
+        manager.stopCachingImagesForAllAssets()
     }
 
     /// `completion` runs on the main thread, possibly twice for Photos items (degraded, then final).

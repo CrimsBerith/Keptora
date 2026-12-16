@@ -458,4 +458,65 @@ final class MacArchiveModelTests: XCTestCase {
         XCTAssertLessThan(selectDurationMs, 16.6)
         XCTAssertLessThan(excludeDurationMs, 16.6)
     }
+    func testKeeperGuardRejectsRewrittenOrMissingKeeper() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keptURL = root.appendingPathComponent("a.jpg")
+        try Data("same bytes".utf8).write(to: keptURL)
+        let adapter = FolderSourceAdapter(rootURL: root, cleanupAvailable: true)
+        let scanned = try await adapter.enumerateAssets()
+        let kept = try XCTUnwrap(scanned.first { $0.displayName == "a.jpg" })
+        XCTAssertNotNil(kept.fileRevision)
+
+        XCTAssertTrue(MacArchiveModel.keptItemIsUnchanged(kept, liveIDs: [kept.id]))
+        XCTAssertFalse(MacArchiveModel.keptItemIsUnchanged(kept, liveIDs: []), "A keeper that is no longer in the library must block cleanup")
+
+        try Data("rewritten with different bytes after review".utf8).write(to: keptURL)
+        XCTAssertFalse(MacArchiveModel.keptItemIsUnchanged(kept, liveIDs: [kept.id]), "A keeper rewritten after review must block cleanup")
+
+        try FileManager.default.removeItem(at: keptURL)
+        XCTAssertFalse(MacArchiveModel.keptItemIsUnchanged(kept, liveIDs: [kept.id]), "A missing keeper must block cleanup")
+    }
+
+    func testCommandAInFindingViewSelectsOnlySuggestions() {
+        let model = MacArchiveModel(persistentSession: false)
+        func item(_ id: String) -> UniversalMediaAsset {
+            UniversalMediaAsset(id: id, sourceID: "test", reference: .photoLibrary(localIdentifier: id), displayName: id, mediaKind: .image, byteCount: 1)
+        }
+        let a = item("a"), b = item("b")
+        model.assets = [a, b]
+        model.exact = [UniversalExactGroup(digest: "d", assets: [a, b], keeperID: a.id)]
+
+        XCTAssertFalse(model.selectSuggestionsInFindingView(.all, visibleIDs: [a.id, b.id]))
+        XCTAssertTrue(model.selection.isEmpty)
+
+        XCTAssertTrue(model.selectSuggestionsInFindingView(.copies, visibleIDs: [a.id, b.id]))
+        XCTAssertEqual(model.selection, [b.id], "The item to keep must never be selected by Command-A")
+    }
+
+    func testSidebarRouteFollowsGalleryContext() {
+        var context = MacGalleryContext()
+        XCTAssertEqual(SidebarRoute.route(for: context), .archive)
+        context.finding = .copies
+        XCTAssertEqual(SidebarRoute.route(for: context), .exact)
+        context.finding = .bursts
+        XCTAssertEqual(SidebarRoute.route(for: context), .bursts)
+        context.finding = .all
+        context.media = 2
+        context.largestFirst = true
+        XCTAssertEqual(SidebarRoute.route(for: context), .videos)
+        context.media = 1
+        XCTAssertEqual(SidebarRoute.route(for: context), .archive, "Largest-first only means Large Videos when the media filter is videos")
+    }
+
+    func testModelReadsLegacyPreferencesFromInjectedDefaults() throws {
+        let suiteName = "KeptoraTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set(["excluded-source"], forKey: AppStorageKeys.macExcludedScanSources)
+
+        let isolated = MacArchiveModel(persistentSession: false, defaults: defaults)
+        XCTAssertEqual(isolated.scanSourceSelection, LibrarySourceSelection(excludedIDs: ["excluded-source"]))
+    }
 }

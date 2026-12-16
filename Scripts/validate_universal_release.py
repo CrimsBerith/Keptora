@@ -20,7 +20,10 @@ mac_info = plistlib.loads((ROOT / "Keptora/Resources/Info.plist").read_bytes())
 ios_info = plistlib.loads((ROOT / "KeptoraiOS/Resources/Info.plist").read_bytes())
 
 marketing_version = str(metadata.get("release", {}).get("marketing_version", ""))
-need(marketing_version in {"1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5"}, "metadata version must be 1.0.0 through 1.0.5")
+MINIMUM_MARKETING_VERSION = (1, 0, 0)
+version_match = re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", marketing_version)
+need(version_match is not None and tuple(map(int, version_match.groups())) >= MINIMUM_MARKETING_VERSION,
+     "metadata version must be a semantic version X.Y.Z at or above 1.0.0")
 build_number = str(metadata.get("release", {}).get("build_number", ""))
 need(build_number.isascii() and build_number.isdigit() and int(build_number) > 0, "metadata build must be a positive integer")
 need(f"MARKETING_VERSION: {marketing_version}" in spec, f"Xcode spec version must match metadata ({marketing_version})")
@@ -51,9 +54,20 @@ need("com.apple.security.app-sandbox" in (ROOT / "Keptora/Resources/Keptora.enti
 need("com.apple.security.files.bookmarks.app-scope" in (ROOT / "Keptora/Resources/Keptora.entitlements").read_text(), "Mac bookmark entitlement missing")
 need("disable-library-validation" not in (ROOT / "Keptora/Resources/Keptora.entitlements").read_text(), "unnecessary library-validation exception present")
 
-for lang in ("en", "tr", "de", "fr"):
-    info_strings = ROOT / f"KeptoraiOS/Resources/{lang}.lproj/InfoPlist.strings"
-    need(info_strings.exists(), f"iPhone {lang} InfoPlist.strings missing")
+APP_STORE_CATEGORIES = {"Photo & Video": "public.app-category.photography", "Utilities": "public.app-category.utilities"}
+expected_category = APP_STORE_CATEGORIES.get(metadata.get("app", {}).get("primary_category"))
+for info, folder, label in ((mac_info, "Keptora", "Mac"), (ios_info, "KeptoraiOS", "iPhone")):
+    need(info.get("CFBundleDevelopmentRegion") == "en", f"{label} Info.plist development region must be en")
+    need(expected_category is None or info.get("LSApplicationCategoryType") == expected_category,
+         f"{label} LSApplicationCategoryType must match the App Store primary category ({expected_category})")
+    for lang in ("en", "tr", "de", "fr"):
+        info_strings = ROOT / f"{folder}/Resources/{lang}.lproj/InfoPlist.strings"
+        need(info_strings.exists(), f"{label} {lang} InfoPlist.strings missing")
+    en_strings = ROOT / f"{folder}/Resources/en.lproj/InfoPlist.strings"
+    if en_strings.exists():
+        en_usage = re.search(r'"NSPhotoLibraryUsageDescription"\s*=\s*"((?:[^"\\]|\\.)*)";', en_strings.read_text())
+        need(en_usage is not None and info.get("NSPhotoLibraryUsageDescription") == en_usage.group(1),
+             f"{label} Info.plist NSPhotoLibraryUsageDescription must match en.lproj/InfoPlist.strings")
 
 catalog_path = ROOT / "Keptora/Resources/Localizable.xcstrings"
 need(catalog_path.exists(), "shared Localizable.xcstrings catalog missing")

@@ -353,6 +353,8 @@ struct MobileLibraryFilterSheet: View {
     @Binding var criteria: MobileLibraryFilterCriteria
     let albums: [MediaAlbum]
     let scopeIDs: Set<String>
+    /// Hidden items stay out of the list unless Show Hidden is on, so their counts do too.
+    var hiddenIDs: Set<String> = []
     let reviewGroups: [LibraryReviewGroup]
     let qualityAssessments: [String: QualityAssessment]
     @Environment(\.dismiss) private var dismiss
@@ -368,7 +370,8 @@ struct MobileLibraryFilterSheet: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(LibraryFindingFilter.allCases) { option in
-                                let count = option.ids(groups: reviewGroups, quality: qualityAssessments)?.intersection(scopeIDs).count
+                                let count = option.ids(groups: reviewGroups, quality: qualityAssessments)?
+                                    .intersection(scopeIDs).subtracting(draft.showHidden ? [] : hiddenIDs).count
                                 Button {
                                     draft.finding = option
                                 } label: {
@@ -697,6 +700,7 @@ struct MobileLibraryView: View {
                 asset: asset,
                 sourceLabel: store.sourceLabel(asset),
                 isSelected: store.selectedLibraryIDs.contains(asset.id),
+                isProtected: store.decisions.protectedIDs.contains(asset.id),
                 onToggleSelection: { store.toggleLibrarySelection(asset) },
                 onDismiss: { previewAsset = nil }
             )
@@ -706,6 +710,7 @@ struct MobileLibraryView: View {
                 criteria: $filterCriteria,
                 albums: store.albums,
                 scopeIDs: store.scopedAssetIDs,
+                hiddenIDs: store.scopedHiddenAssetIDs,
                 reviewGroups: store.reviewGroups,
                 qualityAssessments: store.qualityAssessments
             )
@@ -1388,7 +1393,9 @@ struct MobileLibraryView: View {
                     Text("Items suggested to keep and protected items stay unselected.").font(.caption).foregroundStyle(MobileKeptoraDesign.secondaryInk)
                 }
             }
-        }.disabled(store.isCleaningUp || store.isLoadingCatalogue || store.scanState.isScanning || store.isAnalyzing)
+        }
+        // Until the filtered projection is rebuilt, its visible IDs still describe the previous list.
+        .disabled(store.isCleaningUp || store.isLoadingCatalogue || store.scanState.isScanning || store.isAnalyzing || !isProjectionFilterCurrent)
     }
 
     private var similarBatchSelection: some View {
@@ -1412,7 +1419,9 @@ struct MobileLibraryView: View {
                     Text("Items suggested to keep and protected items stay unselected.").font(.caption).foregroundStyle(MobileKeptoraDesign.secondaryInk)
                 }
             }
-        }.disabled(store.isCleaningUp || store.isLoadingCatalogue || store.scanState.isScanning || store.isAnalyzing)
+        }
+        // Until the filtered projection is rebuilt, its visible IDs still describe the previous list.
+        .disabled(store.isCleaningUp || store.isLoadingCatalogue || store.scanState.isScanning || store.isAnalyzing || !isProjectionFilterCurrent)
     }
 
     private func sectionHeader(_ section: MobileGallerySection) -> some View {
@@ -1427,101 +1436,6 @@ struct MobileLibraryView: View {
             .font(.headline)
         Button(section.date == .distantFuture ? "Select All in This View" : filterCriteria.grouping == 1 ? "Select Day" : "Select Month") { bulkSelect(section.assets) }
             .buttonStyle(MobileSleekActionButtonStyle(tint: MobileKeptoraDesign.accent))
-    }
-
-    private func cell(_ asset: UniversalMediaAsset, groups: [LibraryReviewGroup] = [], keeperBadge: String? = nil, showsKeepButton: Bool = false) -> some View {
-        let selected = store.selectedLibraryIDs.contains(asset.id)
-        let kept = !selected && keeperBadge != nil
-        let keeperLabel = keeperBadge ?? "Suggested Keep"
-        var spoken = [asset.displayName, store.sourceLabel(asset)]
-        if asset.mediaKind == .video { spoken.append(asset.formattedDuration) }
-        if let finding = store.qualityAssessments[asset.id]?.findings.first { spoken.append(L10n.tr(String.LocalizationValue(finding.titleKey))) }
-        if kept { spoken.append(L10n.tr(String.LocalizationValue(keeperLabel))) }
-        if store.decisions.protectedIDs.contains(asset.id) { spoken.append(L10n.tr("Protected")) }
-
-        return ZStack(alignment: .bottomLeading) {
-            Button {
-                MobileTips.recordSelectionChange()
-                store.toggleLibrarySelection(asset)
-            } label: {
-                selectionThumbnail(asset, selected: selected, keeperLabel: kept ? keeperLabel : nil)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(spoken.joined(separator: ", "))
-            .accessibilityValue(Text(selected ? LocalizedStringKey("Selected") : LocalizedStringKey("Not selected")))
-            .accessibilityHint(L10n.tr("Tap to change selection"))
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityIdentifier("archive.asset.\(asset.id)")
-
-            if !groups.isEmpty && !kept && showsKeepButton {
-                Button {
-                    store.keep(asset, in: groups)
-                } label: {
-                    Image(systemName: "star.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
-                        .background(Color.black.opacity(0.68), in: Circle())
-                        .overlay(Circle().stroke(MobileKeptoraDesign.mint.opacity(0.60), lineWidth: 0.8))
-                        .frame(minWidth: MobileKeptoraDesign.minimumTouchTarget, minHeight: MobileKeptoraDesign.minimumTouchTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(store.scanState.isScanning || store.isAnalyzing)
-                .accessibilityLabel(LocalizedStringKey("Keep This"))
-                .accessibilityIdentifier("archive.keep.\(asset.id)")
-            }
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .frame(minWidth: 0, maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .clipped()
-        .disabled(store.isCleaningUp)
-        .contextMenu {
-            Button(LocalizedStringKey("View Large"), systemImage: "arrow.up.left.and.arrow.down.right") {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    previewAsset = asset
-                }
-            }
-            Button(LocalizedStringKey("Swipe Clean from Here"), systemImage: "hand.draw") {
-                if let idx = visible.firstIndex(where: { $0.id == asset.id }) {
-                    swipeCleanStartingIndex = idx
-                } else {
-                    swipeCleanStartingIndex = 0
-                }
-                isSwipeCleanPresented = true
-            }
-            if !groups.isEmpty && !kept {
-                Button("Keep This", systemImage: "bookmark.fill") {
-                    store.keep(asset, in: groups)
-                }
-            }
-            if store.decisions.protectedIDs.contains(asset.id) {
-                Button("Unprotect and Select", systemImage: "lock.open") {
-                    MobileTips.recordSelectionChange()
-                    store.unprotectAndSelect(asset)
-                }
-            } else {
-                Button(selected ? "Deselect" : "Select", systemImage: selected ? "circle" : "checkmark.circle") {
-                    PreviewPhotoTip().invalidate(reason: .actionPerformed)
-                    MobileTips.recordSelectionChange()
-                    store.toggleLibrarySelection(asset)
-                }
-            }
-            Button(store.decisions.protectedIDs.contains(asset.id) ? "Unprotect Photo" : "Protect Photo",
-                   systemImage: store.decisions.protectedIDs.contains(asset.id) ? "lock.open" : "lock") { store.toggleProtection(asset) }
-            ForEach(groups) { group in
-                Button("Protect Group", systemImage: "lock.rectangle.stack") { store.protect(group) }
-            }
-        } preview: {
-            Button {
-                previewAsset = asset
-            } label: {
-                MobileAssetPreview(asset: asset, sourceLabel: store.sourceLabel(asset))
-            }
-            .buttonStyle(.plain)
-        }
     }
 
     private var limitedAccessBanner: some View {
@@ -1551,76 +1465,6 @@ struct MobileLibraryView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .keptoraMobileGlass(cornerRadius: 16, tint: MobileKeptoraDesign.warning)
-    }
-
-    private func selectionThumbnail(_ asset: UniversalMediaAsset, selected: Bool, keeperLabel: String?) -> some View {
-        let isKeeper = keeperLabel != nil
-        return ZStack {
-            Color(uiColor: .secondarySystemFill)
-            MobileAssetThumbnail(asset: asset, contentMode: .fill, showsRetryButton: false)
-                .accessibilityHidden(true)
-                .overlay(selected ? Color.black.opacity(0.28) : .clear)
-                .allowsHitTesting(false)
-            thumbnailOverlay(asset, keeperLabel: keeperLabel, selected: selected)
-                .allowsHitTesting(false)
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(selected ? MobileKeptoraDesign.accent : (isKeeper ? MobileKeptoraDesign.mint.opacity(0.55) : Color.white.opacity(0.12)),
-                        lineWidth: selected ? 3 : (isKeeper ? 2 : 1))
-        )
-    }
-
-    private func thumbnailOverlay(_ asset: UniversalMediaAsset, keeperLabel: String?, selected: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            // Top Row: Lock and Keeper indicator on leading, media attributes (favorite / video duration) on trailing
-            HStack(alignment: .top, spacing: 4) {
-                HStack(spacing: 4) {
-                    if store.decisions.protectedIDs.contains(asset.id) {
-                        Image(systemName: "lock.fill")
-                            .font(.caption2.weight(.semibold))
-                            .padding(4)
-                            .foregroundStyle(.white)
-                            .background(.black.opacity(0.70), in: Circle())
-                    }
-                    if keeperLabel != nil {
-                        Image(systemName: "bookmark.fill")
-                            .font(.caption2.weight(.semibold))
-                            .padding(4)
-                            .foregroundStyle(.white)
-                            .background(MobileKeptoraDesign.mintFill.opacity(0.90), in: Circle())
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                if asset.isFavorite || asset.mediaKind == .video {
-                    HStack(spacing: 3) {
-                        if asset.isFavorite { Image(systemName: "heart.fill").foregroundStyle(MobileKeptoraDesign.favorite) }
-                        if asset.mediaKind == .video { Label(asset.formattedDuration, systemImage: "play.fill") }
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5).padding(.vertical, 2.5)
-                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 4))
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            // Bottom Row: Selection checkmark on trailing
-            HStack {
-                Spacer()
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.title2)
-                    .foregroundStyle(selected ? MobileKeptoraDesign.accent : .white)
-                    .shadow(color: .black.opacity(0.4), radius: 2)
-            }
-        }
-        .padding(4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func groupActions(_ group: LibraryReviewGroup, candidates: [UniversalMediaAsset]) -> some View {
@@ -1760,7 +1604,16 @@ struct MobileSelectionReviewSheet: View {
     @State private var captured = false
     @State private var leaveLinkedFiles = false
     @State private var isExecutingCleanup = false
+    /// Built once per change of the reviewed items instead of three or four times per redraw.
+    @State private var omittedCompanions: [URL] = []
+    @State private var selectsWholeExactGroup = false
     private var reviewedItems: [UniversalMediaAsset] { review.items }
+    private func refreshReviewDerivedState() {
+        let items = reviewedItems
+        omittedCompanions = LibraryFileFamilies.omittedCompanions(for: items)
+        let reviewedIDs = Set(items.map(\.id))
+        selectsWholeExactGroup = store.exactGroups.contains { $0.assets.allSatisfy { reviewedIDs.contains($0.id) } }
+    }
     /// Split out of the list body: inline, this row made the type checker time out on Xcode 26.
     @ViewBuilder
     private func sourceRemovalRow(_ source: LibrarySource) -> some View {
@@ -1783,7 +1636,7 @@ struct MobileSelectionReviewSheet: View {
             || store.pendingSelection.contains { store.selectedLibraryIDs.contains($0.id) }
     }
     private var canRemoveSelection: Bool {
-        (leaveLinkedFiles || LibraryFileFamilies.omittedCompanions(for: reviewedItems).isEmpty)
+        (leaveLinkedFiles || omittedCompanions.isEmpty)
             && !reviewedItems.isEmpty
             && !hasUnavailableSelection
             && !store.isCleaningUp
@@ -1800,8 +1653,7 @@ struct MobileSelectionReviewSheet: View {
                     Text(ByteCountFormatter.string(fromByteCount: summary.knownBytes, countStyle: .file) + " · " + L10n.tr("Space is not freed right away")).foregroundStyle(MobileKeptoraDesign.secondaryInk)
                     if summary.unknownSizeCount > 0 { Text("Some item sizes are unavailable.").font(.footnote) }
                     if summary.personalItems > 0 { Label("Includes favorites, hidden, edited or shared items you selected manually.", systemImage: "exclamationmark.triangle").font(.footnote) }
-                    let reviewedIDs = Set(reviewedItems.map(\.id))
-                    if store.exactGroups.contains(where: { $0.assets.allSatisfy { reviewedIDs.contains($0.id) } }) {
+                    if selectsWholeExactGroup {
                         Label("Every item in a known duplicate group is selected.", systemImage: "exclamationmark.triangle")
                     }
                 }
@@ -1818,10 +1670,10 @@ struct MobileSelectionReviewSheet: View {
                     .mobileGlassRow(tint: MobileKeptoraDesign.danger)
                 }
 
-                if !LibraryFileFamilies.omittedCompanions(for: reviewedItems).isEmpty {
+                if !omittedCompanions.isEmpty {
                     Section("Linked Files") {
                         Text("Linked files remain outside your selection. Review them before removing this photo.")
-                        ForEach(LibraryFileFamilies.omittedCompanions(for: reviewedItems), id: \.self) { url in Text(url.lastPathComponent).font(.caption) }
+                        ForEach(omittedCompanions, id: \.self) { url in Text(url.lastPathComponent).font(.caption) }
                         Toggle("Remove only my selected items and leave linked files in place", isOn: $leaveLinkedFiles)
                     }
                     .mobileGlassRow()
@@ -1908,7 +1760,7 @@ struct MobileSelectionReviewSheet: View {
                     if store.scanState.isScanning || store.isAnalyzing { Text("Wait for analysis to finish or cancel it before cleanup.").font(.footnote) }
                     else if store.isLoadingCatalogue { Text("Loading your library…").font(.footnote) }
                     else if hasUnavailableSelection { Text("Remove unavailable items from your selection to continue.").font(.footnote) }
-                    else if !reviewedItems.isEmpty && !leaveLinkedFiles && !LibraryFileFamilies.omittedCompanions(for: reviewedItems).isEmpty {
+                    else if !reviewedItems.isEmpty && !leaveLinkedFiles && !omittedCompanions.isEmpty {
                         Text("Review the linked files above to continue.").font(.footnote)
                     }
                 }
@@ -1934,8 +1786,11 @@ struct MobileSelectionReviewSheet: View {
                 }
                 .accessibilityElement(children: .contain).accessibilityIdentifier("archive.review.actions")
             }
-            .onChange(of: reviewedItems) { _, _ in leaveLinkedFiles = false }
-            .onAppear { if !captured { review = FrozenSelectionReview(store.librarySelection); captured = true } }
+            .onChange(of: reviewedItems) { _, _ in leaveLinkedFiles = false; refreshReviewDerivedState() }
+            .onAppear {
+                if !captured { review = FrozenSelectionReview(store.librarySelection); captured = true }
+                refreshReviewDerivedState()
+            }
             .interactiveDismissDisabled(store.isCleaningUp)
             .alert(Text(store.errorAlertParts.title), isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { DispatchQueue.main.async { store.errorMessage = nil } } })) {
                 Button("OK") { store.errorMessage = nil }
@@ -2054,9 +1909,10 @@ struct MobileCleanupHubView: View {
                     let remaining = candidates.reduce(0) { selected.contains($1.id) ? $0 : $0 + 1 }
                     if remaining > 0 {
                         Button {
-                            if !store.selectAllSuggestions(isUnlocked: purchase.isUnlocked) {
+                            let scope = store.scopedAssetIDs
+                            if !store.selectAllSuggestions(isUnlocked: purchase.isUnlocked, visibleIDs: scope) {
                                 store.requireProUnlock {
-                                    _ = store.selectAllSuggestions(isUnlocked: purchase.isUnlocked)
+                                    _ = store.selectAllSuggestions(isUnlocked: purchase.isUnlocked, visibleIDs: scope)
                                 }
                             }
                         } label: {
@@ -2082,8 +1938,8 @@ struct MobileCleanupHubView: View {
                 // Copies first, then categories with results; empty ones sink to the end so the
                 // first card is always something to act on.
                 let categories = Self.categories(collections)
-                ForEach(categories.filter { !$0.items.isEmpty } + categories.filter { $0.items.isEmpty }, id: \.title) { category in
-                    collection(category.title, icon: category.icon, items: category.items, needsScan: category.needsScan)
+                ForEach(categories.filter { $0.shownCount > 0 } + categories.filter { $0.shownCount == 0 }, id: \.title) { category in
+                    collection(category.title, icon: category.icon, items: category.items, shownCount: category.shownCount, needsScan: category.needsScan)
                     if category.title == "Videos by Size", collections.hasUnsizedVideos {
                         Text("Items with unknown size appear after measured items.").font(.footnote).foregroundStyle(MobileKeptoraDesign.secondaryInk)
                     }
@@ -2102,7 +1958,11 @@ struct MobileCleanupHubView: View {
         }
         .navigationTitle("Suggestions")
     }
-    private struct Category { let title: String; let icon: String; let items: [UniversalMediaAsset]; let needsScan: Bool }
+    private struct Category {
+        let title: String; let icon: String; let items: [UniversalMediaAsset]; let needsScan: Bool
+        /// The opened list hides photos hidden in the Photos app by default; count what it shows.
+        var shownCount: Int { items.reduce(0) { $1.isHidden ? $0 : $0 + 1 } }
+    }
     private static func categories(_ c: MobileSuggestionCollections) -> [Category] {
         [
             .init(title: "Duplicates & Similar Photos", icon: "square.on.square", items: c.duplicatesAndSimilar, needsScan: true),
@@ -2122,29 +1982,30 @@ struct MobileCleanupHubView: View {
         if count > 0 { return count.formatted(.number.locale(L10n.currentLocale)) }
         return needsScan && !hasAnalysisResults ? L10n.tr("Start a scan to find these.") : L10n.tr("None found")
     }
-    private func collection(_ title: String, icon: String, items: [UniversalMediaAsset], needsScan: Bool = false) -> some View {
-        Button { store.openCollection(items, title: L10n.tr(String.LocalizationValue(title)), sortBySize: title == "Videos by Size", kind: title) } label: {
+    private func collection(_ title: String, icon: String, items: [UniversalMediaAsset], shownCount: Int, needsScan: Bool = false) -> some View {
+        let isEmpty = shownCount == 0
+        return Button { store.openCollection(items, title: L10n.tr(String.LocalizationValue(title)), sortBySize: title == "Videos by Size", kind: title) } label: {
             HStack(spacing: 14) {
                 // At accessibility sizes the icon would squeeze long titles into mid-word breaks.
                 if !typeSize.isAccessibilitySize {
                     ZStack {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(items.isEmpty ? AnyShapeStyle(Color.secondary.opacity(0.12)) : AnyShapeStyle(MobileKeptoraDesign.iconGradient))
+                            .fill(isEmpty ? AnyShapeStyle(Color.secondary.opacity(0.12)) : AnyShapeStyle(MobileKeptoraDesign.iconGradient))
                         Image(systemName: icon)
                             .font(.system(.title3, design: .rounded).weight(.semibold))
-                            .foregroundStyle(items.isEmpty ? Color.secondary : Color.white)
+                            .foregroundStyle(isEmpty ? Color.secondary : Color.white)
                     }
                     .frame(width: 42, height: 42)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(LocalizedStringKey(title)).font(.headline)
-                    Text(collectionSubtitle(items.count, needsScan: needsScan)).font(.subheadline).foregroundStyle(MobileKeptoraDesign.secondaryInk)
+                    Text(collectionSubtitle(shownCount, needsScan: needsScan)).font(.subheadline).foregroundStyle(MobileKeptoraDesign.secondaryInk)
                 }
-                Spacer(); if !items.isEmpty { Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(MobileKeptoraDesign.secondaryInk) }
+                Spacer(); if !isEmpty { Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(MobileKeptoraDesign.secondaryInk) }
             }
             .padding(16)
             .frame(maxWidth: .infinity)
             .keptoraMobileGlass(cornerRadius: 18, tint: MobileKeptoraDesign.accent)
-        }.buttonStyle(.plain).disabled(store.isCleaningUp || items.isEmpty).accessibilityIdentifier("cleanup.collection." + title)
+        }.buttonStyle(.plain).disabled(store.isCleaningUp || isEmpty).accessibilityIdentifier("cleanup.collection." + title)
     }
 }

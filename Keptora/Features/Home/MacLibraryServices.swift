@@ -22,20 +22,31 @@ final class MacSourceAccessCoordinator {
     init(photos: PhotoLibrarySourceAdapter = PhotoLibrarySourceAdapter()) { self.photos = photos }
     deinit { for url in scopes.values { url.stopAccessingSecurityScopedResource() } }
 
-    func revalidate(configuration: LibraryConfiguration) throws {
+    /// Resolves each connected folder's bookmark again. A folder that can't be resolved keeps its
+    /// previous scope and is reported by ID, so one unavailable drive doesn't block the others.
+    @discardableResult
+    func revalidate(configuration: LibraryConfiguration) -> Set<String> {
+        var unavailable = Set<String>()
         for (id, bookmark) in bookmarks {
             guard scopes[id] != nil else { continue }
             var stale = false
-            let resolved = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutImplicitStartAccessing], relativeTo: nil, bookmarkDataIsStale: &stale)
-            guard id == "folder:" + LibraryFileIdentity.key(for: resolved) else { throw UniversalScanError.sourcePermissionDenied }
+            // No UI and no mounting: an unplugged drive or a server that is offline must not show
+            // a dialog or stall the main actor while every other source waits.
+            guard let resolved = try? URL(resolvingBookmarkData: bookmark, options: Self.bookmarkResolutionOptions,
+                                          relativeTo: nil, bookmarkDataIsStale: &stale),
+                  id == "folder:" + LibraryFileIdentity.key(for: resolved) else { unavailable.insert(id); continue }
             if scopes[id]?.standardizedFileURL != resolved.standardizedFileURL {
-                guard resolved.startAccessingSecurityScopedResource() else { throw UniversalScanError.sourcePermissionDenied }
+                guard resolved.startAccessingSecurityScopedResource() else { unavailable.insert(id); continue }
                 scopes[id]?.stopAccessingSecurityScopedResource(); scopes[id] = resolved
             }
             adapters[id] = FolderSourceAdapter(rootURL: resolved, cleanupAvailable: true, configuration: configuration)
-            if stale { bookmarks[id] = try resolved.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) }
+            if stale, let refreshed = try? resolved.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
+                bookmarks[id] = refreshed
+            }
         }
+        return unavailable
     }
+    static let bookmarkResolutionOptions: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutImplicitStartAccessing, .withoutUI, .withoutMounting]
     func observeChanges(_ changed: @escaping @Sendable () -> Void) {
         directoryObservers = directoryObservers.filter { scopes[$0.key] == $0.value.presentedItemURL }
         for (id, url) in scopes where directoryObservers[id] == nil {
@@ -55,9 +66,16 @@ private final class MacSourceDirectoryObserver: NSObject, NSFilePresenter, @unch
     }
     deinit { NSFileCoordinator.removeFilePresenter(self) }
     func presentedItemDidChange() { changed() }
-    func presentedSubitemDidAppear(at _: URL) { changed() }
-    func presentedSubitemDidChange(at _: URL) { changed() }
-    func presentedSubitem(at _: URL, didMoveTo _: URL) { changed() }
+    func presentedSubitemDidAppear(at url: URL) { if !Self.isRecoveryStorage(url) { changed() } }
+    func presentedSubitemDidChange(at url: URL) { if !Self.isRecoveryStorage(url) { changed() } }
+    func presentedSubitem(at _: URL, didMoveTo newURL: URL) {
+        // Keptora's own cleanup moves files into its recovery folder and updates the library itself.
+        if Self.isRecoveryStorage(newURL) { return }
+        changed()
+    }
+    private static func isRecoveryStorage(_ url: URL) -> Bool {
+        url.pathComponents.contains(".Keptora Quarantine")
+    }
 }
 
 /// Command-A belongs to the gallery's window and yields to native text editing and sheets.
@@ -171,7 +189,14 @@ struct MacGalleryProjection: Sendable {
             else { continue }
             visible.append(item)
         }
+        let largestFirst = context.isLargestVideos
         visible.sort {
+            if largestFirst, $0.byteCount != $1.byteCount {
+                // Largest first; items without a known size go after measured ones.
+                guard let a = $0.byteCount else { return false }
+                guard let b = $1.byteCount else { return true }
+                return a > b
+            }
             let a = $0.context?.captureDate ?? $0.creationDate ?? .distantPast
             let b = $1.context?.captureDate ?? $1.creationDate ?? .distantPast
             return a == b ? $0.id < $1.id : a > b

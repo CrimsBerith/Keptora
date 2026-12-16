@@ -49,6 +49,8 @@ public extension AnalysisIssue {
 }
 
 public struct UniversalScanCheckpoint: Hashable, Codable, Sendable {
+    /// The full form, kept so older checkpoints still decode and callers can still build one.
+    /// New checkpoints store `compactEntries` instead and leave this empty.
     public struct Entry: Hashable, Codable, Sendable {
         public let sourceAsset: UniversalMediaAsset
         public let fingerprintedAsset: UniversalMediaAsset
@@ -61,16 +63,85 @@ public struct UniversalScanCheckpoint: Hashable, Codable, Sendable {
         }
     }
 
+    /// What a resumed scan needs to reuse a result: which item, which revision of it, and the
+    /// fingerprint with the facts it added. The item itself comes from the fresh catalogue.
+    public struct CompactEntry: Hashable, Codable, Sendable {
+        public let assetID: String
+        /// Digest of the item's revision key; nil when the item has no usable revision.
+        public let revision: String?
+        public let fingerprint: UniversalExactFingerprint
+        /// Byte count of the item as fingerprinted (measured or recorded).
+        public let byteCount: Int64?
+        public let requiresNetwork: Bool
+
+        public init(assetID: String, revision: String?, fingerprint: UniversalExactFingerprint, byteCount: Int64?, requiresNetwork: Bool) {
+            self.assetID = assetID
+            self.revision = revision
+            self.fingerprint = fingerprint
+            self.byteCount = byteCount
+            self.requiresNetwork = requiresNetwork
+        }
+
+        init(sourceAsset: UniversalMediaAsset, fingerprintedAsset: UniversalMediaAsset, fingerprint: UniversalExactFingerprint) {
+            self.init(assetID: sourceAsset.id, revision: Self.revision(of: sourceAsset), fingerprint: fingerprint,
+                      byteCount: fingerprintedAsset.byteCount, requiresNetwork: fingerprintedAsset.requiresNetwork)
+        }
+
+        static func revision(of asset: UniversalMediaAsset) -> String? {
+            MediaRevisionPolicy.key(for: asset, algorithm: MediaAnalysisVersion.exact).map(ExactRevisionDigest.sha256)
+        }
+
+        /// The fingerprinted form of `asset`, which must be the same revision this entry recorded.
+        func fingerprinted(_ asset: UniversalMediaAsset) -> UniversalMediaAsset {
+            asset.with(byteCount: .some(byteCount), requiresNetwork: requiresNetwork)
+        }
+    }
+
     public let sourceID: String
     public let allowNetwork: Bool
     public let entries: [Entry]
     public let algorithmVersion: String?
+    /// Present in checkpoints written by this version; older ones carry only `entries`.
+    public let compactEntries: [CompactEntry]?
+    /// Increases with every checkpoint a scan emits, so an older save cannot replace a newer one.
+    public let sequence: Int?
 
     public init(sourceID: String, allowNetwork: Bool, entries: [Entry]) {
         self.sourceID = sourceID
         self.allowNetwork = allowNetwork
         self.entries = entries
         self.algorithmVersion = MediaAnalysisVersion.exact
+        self.compactEntries = nil
+        self.sequence = nil
+    }
+
+    public init(sourceID: String, allowNetwork: Bool, compactEntries: [CompactEntry], sequence: Int? = nil) {
+        self.sourceID = sourceID
+        self.allowNetwork = allowNetwork
+        self.entries = []
+        self.algorithmVersion = MediaAnalysisVersion.exact
+        self.compactEntries = compactEntries
+        self.sequence = sequence
+    }
+
+    /// Every recorded result in compact form, whichever form this checkpoint was written in.
+    public var resumableEntries: [CompactEntry] {
+        (compactEntries ?? []) + entries.map {
+            CompactEntry(sourceAsset: $0.sourceAsset, fingerprintedAsset: $0.fingerprintedAsset, fingerprint: $0.fingerprint)
+        }
+    }
+}
+
+/// Revision keys are about 1 KB of JSON; a checkpoint stores their SHA-256 instead.
+enum ExactRevisionDigest {
+    static func sha256(_ key: String) -> String {
+        #if canImport(CryptoKit)
+        return SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        #else
+        var hasher = PortableSHA256()
+        hasher.update(data: Data(key.utf8))
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        #endif
     }
 }
 
@@ -79,9 +150,14 @@ public struct UniversalScanCheckpoint: Hashable, Codable, Sendable {
 public actor LibraryCheckpointArchive {
     private var ticket = -1
     private var active = false
+    /// Highest checkpoint sequence written under the current ticket. Saves are often started as
+    /// separate tasks, which may run out of order.
+    private var savedSequence = Int.min
     public init() {}
     public func load(url: URL?, ticket: Int, sourceID: String, allowNetwork: Bool) -> UniversalScanCheckpoint? {
         guard ticket >= self.ticket else { return nil }
+        // A load starts a new scan run, whose checkpoint sequence starts again from 1.
+        savedSequence = .min
         self.ticket = ticket; active = true
         guard let url, let data = try? Data(contentsOf: url),
               let value = try? JSONDecoder().decode(UniversalScanCheckpoint.self, from: data),
@@ -91,12 +167,17 @@ public actor LibraryCheckpointArchive {
     }
     public func save(_ value: UniversalScanCheckpoint, url: URL?, ticket: Int) throws {
         guard active, ticket == self.ticket, let url else { return }
+        if let sequence = value.sequence {
+            guard sequence >= savedSequence else { return }
+            savedSequence = sequence
+        }
         let data = try JSONEncoder().encode(value)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
     }
     public func stop(url: URL?, ticket: Int, preserve: Bool) {
         guard ticket >= self.ticket else { return }
+        if ticket != self.ticket { savedSequence = .min }
         self.ticket = ticket; active = false
         if !preserve, let url { try? FileManager.default.removeItem(at: url) }
     }
@@ -107,7 +188,20 @@ public actor UniversalExactScanner {
     /// Originals hashed at the same time. Enough to overlap I/O and SHA-256 without flooding
     /// Photos or iCloud with downloads.
     static let hashConcurrency = 4
-    public init() {}
+    private let fingerprintCache: MediaFingerprintDiskCache
+    /// - Parameter fingerprintCache: Where fingerprints are cached between scans. Tests pass their
+    ///   own cache so they never touch the person's real one.
+    public init(fingerprintCache: MediaFingerprintDiskCache = .shared) {
+        self.fingerprintCache = fingerprintCache
+    }
+
+    /// Exact groups count each physical file once: hard links to one inode are not copies of
+    /// each other. Returns nil when fewer than two physical copies remain.
+    static func exactGroup(digest: String, members: [UniversalMediaAsset]) -> UniversalExactGroup? {
+        guard members.count > 1, !digest.hasPrefix(UniversalExactFingerprint.unmeasuredPrefix) else { return nil }
+        let distinct = UniversalExactGroup.distinctPhysicalCopies(members)
+        return distinct.count > 1 ? UniversalExactGroup(digest: digest, assets: distinct) : nil
+    }
 
     public func scan(
         adapter: any SourceAdapter,
@@ -125,18 +219,33 @@ public actor UniversalExactScanner {
         let assets: [UniversalMediaAsset]
         metrics = .init()
         if let preloadedAssets { assets = preloadedAssets } else { assets = try await adapter.enumerateAssets() }
+        let cache = fingerprintCache
         var groupsByFingerprint: [UniversalExactFingerprint: [UniversalMediaAsset]] = [:]
-        var completedEntries: [UniversalScanCheckpoint.Entry] = []
+        // Results in memory carry the full items; checkpoints carry only what a resume needs.
+        var completedResults: [(asset: UniversalMediaAsset, fingerprint: UniversalExactFingerprint)] = []
+        var completedEntries: [UniversalScanCheckpoint.CompactEntry] = []
         var skippedNetwork = 0
         var issues: [AnalysisIssue] = []
-        let resumableEntries: [String: UniversalScanCheckpoint.Entry]
+        let resumableEntries: [String: UniversalScanCheckpoint.CompactEntry]
         if let checkpoint, checkpoint.algorithmVersion == MediaAnalysisVersion.exact, checkpoint.sourceID == adapter.source.id, checkpoint.allowNetwork == allowNetwork {
-            resumableEntries = Dictionary(checkpoint.entries.map { ($0.sourceAsset.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            resumableEntries = Dictionary(checkpoint.resumableEntries.map { ($0.assetID, $0) }, uniquingKeysWith: { _, latest in latest })
         } else {
             resumableEntries = [:]
         }
+        var revisions: [String: String?] = [:]
+        func revision(of asset: UniversalMediaAsset) -> String? {
+            if let known = revisions[asset.id] { return known }
+            let value = UniversalScanCheckpoint.CompactEntry.revision(of: asset)
+            revisions[asset.id] = .some(value)
+            return value
+        }
+        func sameRevision(_ asset: UniversalMediaAsset, _ prior: UniversalScanCheckpoint.CompactEntry) -> Bool {
+            guard let recorded = prior.revision else { return false }
+            return revision(of: asset) == recorded
+        }
 
         var lastCheckpointEmission = Date()
+        var checkpointSequence = 0
         var pendingEntriesCount = 0
         var lastProgressEmission = Date.distantPast
         // Bumped only when a fingerprint gains a second member, so unchanged groups are not resent.
@@ -148,7 +257,7 @@ public actor UniversalExactScanner {
             if (groupsByFingerprint[fingerprint]?.count ?? 0) > 1 { groupRevision += 1 }
         }
 
-        // Each checkpoint re-encodes every completed entry. Singletons finish in microseconds,
+        // Each checkpoint encodes every completed entry. Singletons finish in microseconds,
         // so a count-only trigger fired many full saves per second on large libraries.
         // A minimum spacing keeps the total write cost linear in practice.
         func emitCheckpointIfNeeded(force: Bool = false) {
@@ -157,11 +266,13 @@ public actor UniversalExactScanner {
             let now = Date()
             let elapsed = now.timeIntervalSince(lastCheckpointEmission)
             if force || (elapsed >= 3.0 && (pendingEntriesCount >= checkpointInterval || elapsed >= 10.0)) {
-                checkpointUpdate(.init(sourceID: adapter.source.id, allowNetwork: allowNetwork, entries: completedEntries))
+                checkpointSequence += 1
+                checkpointUpdate(.init(sourceID: adapter.source.id, allowNetwork: allowNetwork,
+                                       compactEntries: completedEntries, sequence: checkpointSequence))
                 if groupRevision != emittedGroupRevision {
                     emittedGroupRevision = groupRevision
                     groupsUpdate(groupsByFingerprint.compactMap { fingerprint, members in
-                        members.count > 1 && !fingerprint.digest.hasPrefix("unique:") ? UniversalExactGroup(digest: fingerprint.digest, assets: members) : nil
+                        Self.exactGroup(digest: fingerprint.digest, members: members)
                     }.sorted { $0.id < $1.id })
                 }
                 lastCheckpointEmission = now
@@ -193,7 +304,12 @@ public actor UniversalExactScanner {
             if index % 64 == 0 { await Task.yield() }
             let hasUnknownDim = asset.pixelWidth == 0 || asset.pixelHeight == 0
 
-            let safeDuration = (asset.duration?.isFinite == true) ? Int(max(0, asset.duration!)) : 0
+            let safeDuration: Int
+            if let duration = asset.duration, duration.isFinite, duration > 0 {
+                safeDuration = duration < 9.0e18 ? Int(duration) : Int(9.0e18)
+            } else {
+                safeDuration = 0
+            }
             let dimSig = "d:\(asset.mediaKind.rawValue):\(asset.pixelWidth)x\(asset.pixelHeight):\(safeDuration)"
             assetDimSignatures[asset.id] = dimSig
             dimCounts[dimSig, default: 0] += 1
@@ -205,9 +321,9 @@ public actor UniversalExactScanner {
             } else if let byteCount = asset.byteCount, byteCount > 0 {
                 sig = "s:\(byteCount)"
             } else if let prior = resumableEntries[asset.id],
-                      Self.sameRevision(asset, prior.sourceAsset),
-                      (prior.fingerprint.byteCount > 0 || (prior.fingerprintedAsset.byteCount ?? 0) > 0) {
-                let b = prior.fingerprint.byteCount > 0 ? prior.fingerprint.byteCount : (prior.fingerprintedAsset.byteCount ?? 0)
+                      sameRevision(asset, prior),
+                      (prior.fingerprint.byteCount > 0 || (prior.byteCount ?? 0) > 0) {
+                let b = prior.fingerprint.byteCount > 0 ? prior.fingerprint.byteCount : (prior.byteCount ?? 0)
                 sig = "s:\(b)"
             } else if let queried = await adapter.assetByteCount(for: asset) {
                 if queried == 0 {
@@ -217,7 +333,7 @@ public actor UniversalExactScanner {
                 } else {
                     sig = dimSig
                 }
-            } else if let cached = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.exact), cached.byteCount > 0 {
+            } else if let cached = await cache.get(asset: asset, algorithm: MediaAnalysisVersion.exact), cached.byteCount > 0 {
                 phase1Cached[asset.id] = cached
                 sig = "s:\(cached.byteCount)"
             } else {
@@ -235,7 +351,9 @@ public actor UniversalExactScanner {
 
         func complete(_ asset: UniversalMediaAsset, as fingerprintedAsset: UniversalMediaAsset, _ fingerprint: UniversalExactFingerprint) {
             add(fingerprint, fingerprintedAsset)
-            completedEntries.append(.init(sourceAsset: asset, fingerprintedAsset: fingerprintedAsset, fingerprint: fingerprint))
+            completedResults.append((fingerprintedAsset, fingerprint))
+            completedEntries.append(.init(assetID: asset.id, revision: revision(of: asset), fingerprint: fingerprint,
+                                          byteCount: fingerprintedAsset.byteCount, requiresNetwork: fingerprintedAsset.requiresNetwork))
             pendingEntriesCount += 1
             emitCheckpointIfNeeded()
         }
@@ -264,7 +382,7 @@ public actor UniversalExactScanner {
                     byteCount: fingerprint.byteCount,
                     requiresNetwork: false
                 )
-                await MediaFingerprintDiskCache.shared.store(asset: asset, algorithm: MediaAnalysisVersion.exact,
+                await cache.store(asset: asset, algorithm: MediaAnalysisVersion.exact,
                     entry: .init(assetID: asset.id, digest: fingerprint.digest, byteCount: fingerprint.byteCount, fingerprintAlgorithm: fingerprint.algorithm))
                 complete(asset, as: fingerprintedAsset, fingerprint)
             } catch is CancellationError {
@@ -323,10 +441,12 @@ public actor UniversalExactScanner {
 
                 // Replay from prior checkpoint if valid and revision matches
                 // Singletons can keep their unique fingerprint; candidates require real SHA256 (not "unique:")
-                if let prior = resumableEntries[asset.id], Self.sameRevision(asset, prior.sourceAsset),
+                if let prior = resumableEntries[asset.id], sameRevision(asset, prior),
                    !isCandidate || !prior.fingerprint.digest.hasPrefix("unique:") {
-                    add(prior.fingerprint, prior.fingerprintedAsset)
+                    let fingerprintedAsset = prior.fingerprinted(asset)
+                    add(prior.fingerprint, fingerprintedAsset)
                     metrics.cacheHits += 1
+                    completedResults.append((fingerprintedAsset, prior.fingerprint))
                     completedEntries.append(prior)
                     continue
                 }
@@ -335,7 +455,7 @@ public actor UniversalExactScanner {
                 if let inMemory = phase1Cached[asset.id] {
                     cachedEntry = inMemory
                 } else {
-                    cachedEntry = await MediaFingerprintDiskCache.shared.get(asset: asset, algorithm: MediaAnalysisVersion.exact)
+                    cachedEntry = await cache.get(asset: asset, algorithm: MediaAnalysisVersion.exact)
                 }
                 if let cached = cachedEntry, !cached.digest.hasPrefix("unique:") {
                     metrics.cacheHits += 1
@@ -375,24 +495,20 @@ public actor UniversalExactScanner {
         emitCheckpointIfNeeded(force: true)
 
         let groups = groupsByFingerprint.compactMap { fingerprint, members in
-            members.count > 1 ? UniversalExactGroup(digest: fingerprint.digest, assets: members) : nil
+            Self.exactGroup(digest: fingerprint.digest, members: members)
         }.sorted { $0.reclaimableBytes > $1.reclaimableBytes }
         progress(assets.count, assets.count, "")
 
-        let completedAssetMap = Dictionary(completedEntries.map { ($0.fingerprintedAsset.id, $0.fingerprintedAsset) }, uniquingKeysWith: { _, latest in latest })
+        let completedAssetMap = Dictionary(completedResults.map { ($0.asset.id, $0.asset) }, uniquingKeysWith: { _, latest in latest })
         let finalizedAssets = assets.map { completedAssetMap[$0.id] ?? $0 }
 
         return (
             finalizedAssets,
             groups,
             skippedNetwork,
-            Dictionary(completedEntries.map { ($0.fingerprintedAsset.id, $0.fingerprint) }, uniquingKeysWith: { _, latest in latest }),
+            Dictionary(completedResults.map { ($0.asset.id, $0.fingerprint) }, uniquingKeysWith: { _, latest in latest }),
             issues
         )
-    }
-
-    private static func sameRevision(_ current: UniversalMediaAsset, _ prior: UniversalMediaAsset) -> Bool {
-        MediaRevisionPolicy.same(current, prior, algorithm: MediaAnalysisVersion.exact)
     }
 }
 
@@ -478,17 +594,20 @@ private struct PortableSHA256 {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
     ]
-    private var buffer = Data()
+    /// Bytes not yet hashed; always fewer than 64 between calls. Kept as an array so indices
+    /// start at 0 (a `Data` keeps its old indices after `removeFirst`).
+    private var buffer: [UInt8] = []
     private var totalBytes: UInt64 = 0
 
     mutating func update(data: Data) {
         totalBytes &+= UInt64(data.count)
-        buffer.append(data)
-        while buffer.count >= 64 {
-            let block = buffer.prefix(64)
-            process(block: block)
-            buffer.removeFirst(64)
+        buffer.append(contentsOf: data)
+        var offset = 0
+        while buffer.count - offset >= 64 {
+            process(block: buffer[offset..<(offset + 64)])
+            offset += 64
         }
+        if offset > 0 { buffer.removeFirst(offset) }
     }
 
     mutating func finalize() -> [UInt8] {
@@ -511,7 +630,7 @@ private struct PortableSHA256 {
         return out
     }
 
-    private mutating func process(block: Data) {
+    private mutating func process(block: ArraySlice<UInt8>) {
         var w = [UInt32](repeating: 0, count: 64)
         let base = block.startIndex
         for i in 0..<16 {

@@ -332,10 +332,10 @@ public struct SmartLibrarySearchMatcher: Sendable {
             .filter { !$0.isEmpty }
     }
 
-    private static func containsSearchToken(_ text: String, token: String) -> Bool {
-        let normalized = normalize(text)
-        guard token.count < 3 else { return normalized.contains(token) }
-        return normalized.split { !$0.isLetter && !$0.isNumber }.contains { String($0) == token }
+    /// A token of three letters or fewer must equal a whole word; a longer one may sit inside a word.
+    private static func containsSearchToken(_ field: NormalizedField, token: String) -> Bool {
+        guard token.count < 3 else { return field.text.contains(token) }
+        return field.words.contains(token)
     }
 
     private static func matchesKeyword(_ token: String, _ keyword: String) -> Bool {
@@ -344,52 +344,163 @@ public struct SmartLibrarySearchMatcher: Sendable {
         return keyword.hasPrefix(token) || token.hasPrefix(keyword)
     }
 
-    /// Evaluates whether an asset matches the given search query.
-    public static func matches(asset: UniversalMediaAsset, query: String, tags: [String] = []) -> Bool {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return true }
-        let normalizedQuery = normalize(trimmed)
-        if normalizedQuery == "ekran goruntusu" || normalizedQuery == "ekran resmi" {
-            return asset.context?.isScreenshot == true
-        }
-        if normalizedQuery == "live photo" || normalizedQuery == "canli fotograf" {
-            return asset.context?.isLivePhoto == true
-        }
+    /// Turkish locative and ablative endings ("Kasımda", "Mart'tan", "Ekimdeki").
+    /// The genitive ("Nisan'ın") and longer words such as names ("Nisanur") are not months.
+    private static let monthSuffixes = ["daki", "deki", "taki", "teki", "dan", "den", "tan", "ten", "da", "de", "ta", "te"]
 
-        let tokens = tokenize(trimmed)
-        guard !tokens.isEmpty else { return true }
-
-        // All tokens must match (AND logic)
-        for token in tokens {
-            if !tokenMatches(token: token, asset: asset, tags: tags, tokenCount: tokens.count) {
-                return false
-            }
-        }
-        return true
+    /// A month name, its start (four letters or more), or the name with a Turkish case ending.
+    private static func matchesMonth(_ token: String, _ keyword: String) -> Bool {
+        if token == keyword { return true }
+        if token.count >= 4, keyword.hasPrefix(token) { return true }
+        guard keyword.count >= 4, token.hasPrefix(keyword) else { return false }
+        var rest = token.dropFirst(keyword.count)
+        if rest.first == "'" || rest.first == "\u{2019}" { rest = rest.dropFirst() }
+        return monthSuffixes.contains(String(rest))
     }
 
-    private static func tokenMatches(token: String, asset: UniversalMediaAsset, tags: [String], tokenCount: Int = 1) -> Bool {
+    private static func isMonthToken(_ token: String) -> Bool {
+        monthDictionary.values.contains { names in names.contains { matchesMonth(token, $0) } }
+    }
+
+    /// A keyword appears as a word of the text: equal to it, or (for four letters or more)
+    /// at the start of a word. Several-word keywords match the spaced text.
+    private static func containsKeyword(_ field: NormalizedField, _ keyword: String) -> Bool {
+        if keyword.contains(" ") { return (" " + field.words.joined(separator: " ") + " ").contains(" " + keyword + " ") }
+        return field.words.contains { $0 == keyword || (keyword.count >= 4 && $0.hasPrefix(keyword)) }
+    }
+
+    /// Text normalized once per asset, so each token does not fold the same strings again.
+    struct NormalizedField {
+        let text: String
+        let words: [String]
+        init(_ raw: String) {
+            text = SmartLibrarySearchMatcher.normalize(raw)
+            words = text.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        }
+    }
+
+    struct AssetFields {
+        let name: NormalizedField
+        let albums: [NormalizedField]
+        let path: NormalizedField?
+        let camera: NormalizedField?
+        let dateText: NormalizedField?
+        let tags: [NormalizedField]
+
+        init(asset: UniversalMediaAsset, tags: [String], sourceRoot: URL?) {
+            name = NormalizedField(asset.displayName)
+            albums = (asset.context?.albums ?? []).map { NormalizedField($0.title) }
+            if case .file(let url) = asset.reference {
+                path = NormalizedField(SmartLibrarySearchMatcher.searchablePath(of: url, sourceRoot: sourceRoot))
+            } else {
+                path = nil
+            }
+            camera = asset.context?.camera.map(NormalizedField.init)
+            dateText = asset.context?.captureDateText.map(NormalizedField.init)
+            self.tags = tags.map(NormalizedField.init)
+        }
+    }
+
+    /// Only the part of a file's path the person chose: the folders below the source root.
+    /// Without a root, the folder path minus the home folder, the volume and the standard
+    /// system and user folders. Those would otherwise match every file ("users", the account
+    /// name, "pictures").
+    static func searchablePath(of url: URL, sourceRoot: URL?) -> String {
+        let file = url.standardizedFileURL
+        let folder = file.deletingLastPathComponent()
+        if let sourceRoot {
+            let root = sourceRoot.standardizedFileURL.path
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            if folder.path.hasPrefix(prefix) {
+                return String(folder.path.dropFirst(prefix.count))
+            }
+            if folder.path == root { return "" }
+        }
+        var path = folder.path
+        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path
+        if home.count > 1, path == home || path.hasPrefix(home + "/") {
+            path = String(path.dropFirst(home.count))
+        }
+        var components = path.split(separator: "/").map(String.init)
+        if components.first == "Volumes" || components.first == "Users" || components.first == "home" {
+            // The volume or account name says nothing about the photo.
+            components.removeFirst(min(2, components.count))
+        }
+        return components.filter { !ignoredPathComponents.contains($0.lowercased()) }.joined(separator: "/")
+    }
+
+    /// Folder names every file below them would share.
+    private static let ignoredPathComponents: Set<String> = [
+        "private", "var", "mobile", "tmp", "library", "containers", "data", "documents", "desktop",
+        "downloads", "pictures", "movies", "music", "mobile documents", "com~apple~clouddocs",
+        "cloudstorage", "file provider storage", "photos library.photoslibrary"
+    ]
+
+    /// A query split and normalized once. Build it outside a loop over many assets.
+    public struct PreparedQuery: Sendable {
+        let isEmpty: Bool
+        let special: Special?
+        let tokens: [String]
+        let hasMonthToken: Bool
+
+        enum Special: Sendable { case screenshot, livePhoto }
+
+        public init(_ query: String) {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedQuery = SmartLibrarySearchMatcher.normalize(trimmed)
+            if normalizedQuery == "ekran goruntusu" || normalizedQuery == "ekran resmi" {
+                special = .screenshot
+            } else if normalizedQuery == "live photo" || normalizedQuery == "canli fotograf" {
+                special = .livePhoto
+            } else {
+                special = nil
+            }
+            tokens = trimmed.isEmpty ? [] : SmartLibrarySearchMatcher.tokenize(trimmed)
+            isEmpty = trimmed.isEmpty || (special == nil && tokens.isEmpty)
+            hasMonthToken = tokens.contains(where: SmartLibrarySearchMatcher.isMonthToken)
+        }
+
+        /// - Parameter sourceRoot: the folder source's root, so only folders below it are searched.
+        public func matches(_ asset: UniversalMediaAsset, tags: [String] = [], sourceRoot: URL? = nil) -> Bool {
+            if isEmpty { return true }
+            switch special {
+            case .screenshot: return asset.context?.isScreenshot == true
+            case .livePhoto: return asset.context?.isLivePhoto == true
+            case nil: break
+            }
+            let fields = AssetFields(asset: asset, tags: tags, sourceRoot: sourceRoot)
+            // All tokens must match (AND logic)
+            for token in tokens where !SmartLibrarySearchMatcher.tokenMatches(token: token, asset: asset, fields: fields, tags: tags, query: self) {
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Evaluates whether an asset matches the given search query.
+    /// For many assets, build one `PreparedQuery` and call its `matches` instead.
+    public static func matches(asset: UniversalMediaAsset, query: String, tags: [String] = [], sourceRoot: URL? = nil) -> Bool {
+        PreparedQueryMemo.shared.prepared(query).matches(asset, tags: tags, sourceRoot: sourceRoot)
+    }
+
+    private static func tokenMatches(token: String, asset: UniversalMediaAsset, fields: AssetFields, tags: [String], query: PreparedQuery) -> Bool {
         // 1. Direct Display Name Match
-        if containsSearchToken(asset.displayName, token: token) {
+        if containsSearchToken(fields.name, token: token) {
             return true
         }
 
         // 2. Album Name Match
-        if let albums = asset.context?.albums {
-            for album in albums {
-                if containsSearchToken(album.title, token: token) {
-                    return true
-                }
-            }
+        if fields.albums.contains(where: { containsSearchToken($0, token: token) }) {
+            return true
         }
 
-        // 3. File Path Match (for Folder / File Provider items)
-        if case .file(let url) = asset.reference, containsSearchToken(url.path, token: token) {
+        // 3. Folder Path Match (for Folder / File Provider items), below the source root only
+        if let path = fields.path, containsSearchToken(path, token: token) {
             return true
         }
 
         // 4. Camera & Equipment Match
-        if let camera = asset.context?.camera, containsSearchToken(camera, token: token) {
+        if let camera = fields.camera, containsSearchToken(camera, token: token) {
             return true
         }
 
@@ -403,17 +514,19 @@ public struct SmartLibrarySearchMatcher: Sendable {
             if token == "\(year)" {
                 return true
             }
-            if monthDictionary[month]?.contains(where: { matchesKeyword(token, $0) }) == true {
+            if monthDictionary[month]?.contains(where: { matchesMonth(token, $0) }) == true {
                 return true
             }
             if seasonMonths[token]?.contains(month) == true {
                 return true
             }
-            if token == "\(day)" && (tokenCount == 1 || (day >= 1 && day <= 31)) {
+            // A bare number is a day only alone ("15") or beside a month ("15 kasım");
+            // in "gezi 15" it is more likely part of a name.
+            if token == "\(day)" && (query.tokens.count == 1 || query.hasMonthToken) {
                 return true
             }
         }
-        if let dateText = asset.context?.captureDateText, containsSearchToken(dateText, token: token) {
+        if let dateText = fields.dateText, containsSearchToken(dateText, token: token) {
             return true
         }
 
@@ -437,23 +550,17 @@ public struct SmartLibrarySearchMatcher: Sendable {
         // 8. Semantic Trip & Travel ("gezi", "tatil", "seyahat", "travel", "trip")
         if travelContextKeywords.contains(where: { matchesKeyword(token, $0) }) {
             // Check album titles for travel keywords or popular vacation destinations
-            if let albums = asset.context?.albums {
-                for album in albums {
-                    let albumNorm = normalize(album.title)
-                    if travelContextKeywords.contains(where: { albumNorm.contains($0) }) {
-                        return true
-                    }
-                    if popularTravelDestinations.contains(where: { albumNorm.contains($0) }) {
-                        return true
-                    }
-                }
-            }
-            // Check folder path
-            if case .file(let url) = asset.reference {
-                let pathNorm = normalize(url.path)
-                if travelContextKeywords.contains(where: { pathNorm.contains($0) }) {
+            for album in fields.albums {
+                if travelContextKeywords.contains(where: { containsKeyword(album, $0) }) {
                     return true
                 }
+                if popularTravelDestinations.contains(where: { containsKeyword(album, $0) }) {
+                    return true
+                }
+            }
+            // Check the folders below the source root
+            if let path = fields.path, travelContextKeywords.contains(where: { containsKeyword(path, $0) }) {
+                return true
             }
             // Check if GPS coordinates fall in recognized travel destinations (Antalya, Bodrum, Rome, Paris, Cappadocia, etc.)
             if travelKeywords.contains(where: { matchesKeyword(token, $0) }), let location = asset.context?.location {
@@ -479,10 +586,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
 
         // 8. Semantic Nature & Landscape
         if natureKeywords.contains(where: { matchesKeyword(token, $0) }) {
-            if let albums = asset.context?.albums, albums.contains(where: { album in
-                let norm = normalize(album.title)
-                return natureKeywords.contains(where: { norm.contains($0) })
-            }) {
+            if fields.albums.contains(where: { album in natureKeywords.contains(where: { containsKeyword(album, $0) }) }) {
                 return true
             }
             if tags.contains(where: { natureVisionTags.contains($0) }) {
@@ -492,10 +596,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
 
         // 9. Semantic Animals & Pets
         if petKeywords.contains(where: { matchesKeyword(token, $0) }) {
-            if let albums = asset.context?.albums, albums.contains(where: { album in
-                let norm = normalize(album.title)
-                return petKeywords.contains(where: { norm.contains($0) })
-            }) {
+            if fields.albums.contains(where: { album in petKeywords.contains(where: { containsKeyword(album, $0) }) }) {
                 return true
             }
             if tags.contains(where: { petVisionTags.contains($0) }) {
@@ -505,10 +606,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
 
         // 10. Semantic Food & Drinks
         if foodKeywords.contains(where: { matchesKeyword(token, $0) }) {
-            if let albums = asset.context?.albums, albums.contains(where: { album in
-                let norm = normalize(album.title)
-                return foodKeywords.contains(where: { norm.contains($0) })
-            }) {
+            if fields.albums.contains(where: { album in foodKeywords.contains(where: { containsKeyword(album, $0) }) }) {
                 return true
             }
             if tags.contains(where: { foodVisionTags.contains($0) }) {
@@ -518,10 +616,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
 
         // 11. Semantic City & Architecture
         if cityKeywords.contains(where: { matchesKeyword(token, $0) }) {
-            if let albums = asset.context?.albums, albums.contains(where: { album in
-                let norm = normalize(album.title)
-                return cityKeywords.contains(where: { norm.contains($0) })
-            }) {
+            if fields.albums.contains(where: { album in cityKeywords.contains(where: { containsKeyword(album, $0) }) }) {
                 return true
             }
             if tags.contains(where: { cityVisionTags.contains($0) }) {
@@ -534,10 +629,7 @@ public struct SmartLibrarySearchMatcher: Sendable {
             if asset.context?.isScreenshot == true {
                 return true
             }
-            if let albums = asset.context?.albums, albums.contains(where: { album in
-                let norm = normalize(album.title)
-                return docKeywords.contains(where: { norm.contains($0) })
-            }) {
+            if fields.albums.contains(where: { album in docKeywords.contains(where: { containsKeyword(album, $0) }) }) {
                 return true
             }
             if tags.contains(where: { docVisionTags.contains($0) }) {
@@ -546,10 +638,27 @@ public struct SmartLibrarySearchMatcher: Sendable {
         }
 
         // 13. Direct Vision Tags Match
-        if tags.contains(where: { containsSearchToken($0, token: token) }) {
+        if fields.tags.contains(where: { containsSearchToken($0, token: token) }) {
             return true
         }
 
         return false
+    }
+}
+
+/// Callers filter a whole library with the same query, one asset at a time. Remembering the
+/// last prepared query keeps its normalization to once per query rather than once per asset.
+private final class PreparedQueryMemo: @unchecked Sendable {
+    static let shared = PreparedQueryMemo()
+    private let lock = NSLock()
+    private var last: (query: String, prepared: SmartLibrarySearchMatcher.PreparedQuery)?
+
+    func prepared(_ query: String) -> SmartLibrarySearchMatcher.PreparedQuery {
+        lock.lock()
+        if let last, last.query == query { lock.unlock(); return last.prepared }
+        lock.unlock()
+        let value = SmartLibrarySearchMatcher.PreparedQuery(query)
+        lock.lock(); last = (query, value); lock.unlock()
+        return value
     }
 }

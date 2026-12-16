@@ -9,7 +9,7 @@ struct MainRootView: View {
     @EnvironmentObject private var navigation: MacNavigation
     @EnvironmentObject private var store: StoreEntitlementController
     @EnvironmentObject private var archive: MacArchiveModel
-    @Environment(\.undoManager) private var undoManager
+    @Environment(\.openWindow) private var openWindow
     @State private var hoveredRoute: SidebarRoute?
     @State private var isDropTargeted: Bool = false
     @AppStorage(AppStorageKeys.macSourceSetupCompleted) private var sourceSetupCompleted = false
@@ -75,23 +75,24 @@ struct MainRootView: View {
                 }
             }
             .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                guard let provider = providers.first else { return false }
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    var isDir: ObjCBool = false
-                    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) {
-                        let targetFolder = isDir.boolValue ? url : url.deletingLastPathComponent()
-                        Task { @MainActor in
-                            archive.connectFolder(targetFolder)
-                            navigation.selectedRoute = .archive
-                        }
-                    } else {
-                        Task { @MainActor in
-                            archive.error = L10n.tr("Please drop a valid folder or file to scan.")
+                // Drops are delivered on the main thread.
+                MainActor.assumeIsolated {
+                    guard !providers.isEmpty else { return false }
+                    // Sources can't change while a scan, cleanup or refresh runs; say so instead of ignoring the drop.
+                    guard !archive.sourceControlsDisabled else {
+                        archive.error = L10n.tr("Wait for the current scan or cleanup to finish, then drop the folder again.")
+                        return false
+                    }
+                    let collector = MacFolderDropCollector(expected: providers.count) { urls in
+                        handleDroppedURLs(urls)
+                    }
+                    for provider in providers {
+                        _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                            Task { @MainActor in collector.receive(url) }
                         }
                     }
+                    return true
                 }
-                return true
             }
         }
         .navigationSplitViewStyle(.balanced)
@@ -122,8 +123,19 @@ struct MainRootView: View {
         }
         .keptoraOnChange(of: sourceSetupCompleted) { _ in presentStartupIfNeeded() }
         .keptoraOnChange(of: navigation.selectedRoute) { newRoute in applyRoute(newRoute) }
+        // The in-gallery Library view picker and a restored session change the gallery directly;
+        // the sidebar follows so the highlighted route always matches what is shown.
+        .keptoraOnChange(of: archive.galleryContext) { context in
+            guard navigation.selectedRoute != .history else { return }
+            let route = SidebarRoute.route(for: context)
+            if route != navigation.selectedRoute { navigation.selectedRoute = route }
+        }
         .onAppear {
-            archive.undoManager = undoManager
+            let open = openWindow
+            navigation.openMainWindow = { open(id: "main") }
+            // A session restored before this view appeared already set the gallery.
+            let route = SidebarRoute.route(for: archive.galleryContext)
+            if navigation.selectedRoute != .history, route != navigation.selectedRoute { navigation.selectedRoute = route }
         }
         .keptoraOnChange(of: scenePhase) { phase in
             if phase != .active { Task { await archive.flushState() } }
@@ -184,7 +196,7 @@ struct MainRootView: View {
         let isSelected = navigation.selectedRoute == route
         let isHovered  = hoveredRoute == route
         return Button {
-            withAnimation(reduceMotion ? nil : KeptoraDesign.animFast) { navigation.selectedRoute = route }
+            withAnimation(reduceMotion ? nil : KeptoraDesign.animFast) { selectRoute(route) }
         } label: {
             HStack(spacing: 9) {
                 ZStack {
@@ -291,8 +303,48 @@ struct MainRootView: View {
         }
     }
 
-    private func applyRoute(_ route: SidebarRoute) {
+    private func handleDroppedURLs(_ urls: [URL]) {
+        var folders: [URL] = []
+        var ignoredFiles = false
+        for url in urls {
+            var isDirectory: ObjCBool = false
+            if url.isFileURL, FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                folders.append(url)
+            } else {
+                // A file's parent folder is outside what the person dropped (and outside the sandbox grant).
+                ignoredFiles = true
+            }
+        }
+        if ignoredFiles { archive.error = L10n.tr("Please drop a folder to scan, not an individual file.") }
+        guard !folders.isEmpty else { return }
+        guard !archive.sourceControlsDisabled else {
+            archive.error = L10n.tr("Wait for the current scan or cleanup to finish, then drop the folder again.")
+            return
+        }
+        archive.connectFolders(folders)
+        navigation.selectedRoute = .archive
+    }
+
+    /// Selecting the sidebar entry that is already selected applies it again (for example after
+    /// filters were changed), since a route change alone would not fire.
+    private func selectRoute(_ route: SidebarRoute) {
+        if navigation.selectedRoute == route { applyRoute(route, force: true) }
+        else { navigation.selectedRoute = route }
+    }
+
+    private func applyRoute(_ route: SidebarRoute, force: Bool = false) {
+        // A route set to follow the gallery (picker, restored session) is already showing; applying it
+        // again would clear the search and filters the person just chose.
+        // History shows no gallery; leaving the gallery untouched returns to the same view afterwards.
+        guard route != .history else { return }
+        if !force, SidebarRoute.route(for: archive.galleryContext) == route { return }
+        let leavingLargeVideos = archive.galleryContext.isLargestVideos && route != .videos
         archive.galleryContext.screenshotsOnly = (route == .screenshots)
+        // Set after the media filter below: the gallery drops largest-first while media isn't Videos.
+        defer {
+            archive.galleryContext.largestFirst = (route == .videos)
+            if leavingLargeVideos { archive.galleryContext.smartOrder = true }
+        }
         switch route {
         case .archive:
             archive.galleryContext.finding = .all
@@ -316,8 +368,10 @@ struct MainRootView: View {
             archive.filterScopeMessage = nil
             archive.contextChanged()
         case .videos:
+            // Largest first, so the videos that free the most space lead the list.
             archive.galleryContext.search = ""
             archive.galleryContext.media = 2
+            archive.galleryContext.smartOrder = false
             archive.galleryContext.finding = .all
             archive.galleryContext.quality = .all
             archive.galleryContext.albumID = ""
@@ -372,9 +426,12 @@ struct MainRootView: View {
                         Text("Unlock Keptora Pro")
                             .font(.system(.subheadline, design: .rounded).weight(.bold))
                             .foregroundStyle(.primary)
-                        Text("Unlimited cleanup & tools")
+                        // Pro lifts only the 100-item limit on selecting suggestions; say exactly that.
+                        Text("Select suggestions in bulk without the 100-item limit")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(KeptoraDesign.secondaryInk)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
@@ -409,5 +466,22 @@ struct MainRootView: View {
         case .history:
             CombinedCleanupHistoryView()
         }
+    }
+}
+
+/// Collects the URLs of every dropped item; providers answer asynchronously and in any order.
+@MainActor
+private final class MacFolderDropCollector {
+    private var remaining: Int
+    private var urls: [URL] = []
+    private let completion: ([URL]) -> Void
+    init(expected: Int, completion: @escaping ([URL]) -> Void) {
+        remaining = expected
+        self.completion = completion
+    }
+    func receive(_ url: URL?) {
+        if let url { urls.append(url) }
+        remaining -= 1
+        if remaining == 0 { completion(urls) }
     }
 }

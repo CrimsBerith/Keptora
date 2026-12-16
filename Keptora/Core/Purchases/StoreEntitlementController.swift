@@ -10,7 +10,11 @@ final class StoreEntitlementController: ObservableObject {
     static let lifetimeProductID = AppStoreConfiguration.defaultLifetimeProductID
 
     @Published private(set) var lifetimeProduct: Product?
-    @Published private(set) var isLifetimeUnlocked = false
+    /// Starts from the last state StoreKit confirmed, so a paying user doesn't see the paywall flash
+    /// while entitlements load. StoreKit verifies it again right after launch.
+    @Published private(set) var isLifetimeUnlocked = false {
+        didSet { if isLifetimeUnlocked != oldValue { defaults.set(isLifetimeUnlocked, forKey: lastKnownUnlockedKey) } }
+    }
     @Published private(set) var isWorking = false
     @Published private(set) var statusMessage: String?
     @Published var isShowingPaywall = false
@@ -21,12 +25,16 @@ final class StoreEntitlementController: ObservableObject {
 
     private let defaults: UserDefaults
     private let reviewedAssetsKey = "Keptora.Trial.ReviewedAssetIDs.v1"
+    private let lastKnownUnlockedKey = "Keptora.Store.LastKnownLifetimeUnlocked.v1"
     private var transactionUpdatesTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         reviewedAssetIDs = Set(defaults.stringArray(forKey: reviewedAssetsKey) ?? [])
+        isLifetimeUnlocked = defaults.bool(forKey: lastKnownUnlockedKey)
+        // Purchases made elsewhere (another device, Ask to Buy, an offer code) and refunds or
+        // revocations arrive here while the app runs.
         transactionUpdatesTask = Task { [weak self] in
             await self?.refreshEntitlement()
             for await result in Transaction.updates {
@@ -148,8 +156,14 @@ final class StoreEntitlementController: ObservableObject {
         statusMessage = nil
         do {
             switch try await lifetimeProduct.purchase() {
-            case .success(let verification):
-                let transaction = try verified(verification)
+            case .success(.unverified(_, _)):
+                // Nothing is unlocked for a transaction the App Store didn't sign. It stays unfinished so
+                // StoreKit can deliver it again through Transaction.updates once it verifies.
+                await refreshEntitlement()
+                statusMessage = isLifetimeUnlocked
+                    ? L10n.tr("Keptora Pro is unlocked on this Apple Account.")
+                    : L10n.tr("The App Store transaction could not be verified.")
+            case .success(.verified(let transaction)):
                 if transaction.productID == Self.lifetimeProductID && transaction.revocationDate == nil {
                     isLifetimeUnlocked = true
                     isShowingPaywall = false
@@ -167,7 +181,9 @@ final class StoreEntitlementController: ObservableObject {
                 statusMessage = L10n.tr("Purchase returned an unknown state.")
             }
         } catch {
-            statusMessage = L10n.format("Purchase failed: %@", error.localizedDescription)
+            statusMessage = Self.isUserCancellation(error)
+                ? L10n.tr("Purchase cancelled.")
+                : L10n.format("Purchase failed: %@", error.localizedDescription)
         }
     }
 
@@ -193,17 +209,30 @@ final class StoreEntitlementController: ObservableObject {
                 : L10n.tr("No lifetime purchase was found for this Apple Account.")
             if isLifetimeUnlocked { isShowingPaywall = false }
         } catch {
-            statusMessage = L10n.format("Restore failed: %@", error.localizedDescription)
+            // Closing the App Store sign-in is not a failure.
+            statusMessage = Self.isUserCancellation(error) ? nil : L10n.format("Restore failed: %@", error.localizedDescription)
         }
+    }
+
+    static func isUserCancellation(_ error: Error) -> Bool {
+        if let storeError = error as? StoreKitError, case .userCancelled = storeError { return true }
+        if let skError = error as? SKError, skError.code == .paymentCancelled { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError
     }
 
     func completeOfferCodeRedemption(_ result: Result<Void, Error>) async {
         switch result {
         case .success:
             statusMessage = nil
+            // The redeemed transaction reaches the local entitlements (and Transaction.updates) shortly
+            // after the sheet closes. Check again for a few seconds instead of AppStore.sync(),
+            // which can ask the person to sign in.
             await refreshEntitlement()
-            if !isLifetimeUnlocked {
-                try? await AppStore.sync()
+            var attempts = 0
+            while !isLifetimeUnlocked && attempts < 10 {
+                attempts += 1
+                do { try await Task.sleep(nanoseconds: 500_000_000) } catch { break }
                 await refreshEntitlement()
             }
             if isLifetimeUnlocked {
@@ -225,17 +254,5 @@ final class StoreEntitlementController: ObservableObject {
             }
         }
         isLifetimeUnlocked = unlocked
-    }
-
-    private func verified<T>(_ result: VerificationResult<T>) throws -> T {
-        switch result {
-        case .verified(let value): return value
-        case .unverified: throw StoreError.failedVerification
-        }
-    }
-
-    private enum StoreError: LocalizedError {
-        case failedVerification
-        var errorDescription: String? { L10n.tr("The App Store transaction could not be verified.") }
     }
 }

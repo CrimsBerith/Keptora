@@ -1,0 +1,10 @@
+version: 2
+updates:
+  # Keeps actions/checkout, setup-python and upload-artifact current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci

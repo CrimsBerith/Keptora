@@ -35,13 +35,27 @@ public enum LibraryRevisionValidator {
             }
             for (id, asset) in photoAssets {
                 guard let current = fetched[id],
-                      current.modificationDate == asset.modificationDate,
                       current.creationDate == asset.creationDate,
                       current.pixelWidth == asset.pixelWidth, current.pixelHeight == asset.pixelHeight,
                       (asset.duration == nil || current.duration == asset.duration),
                       current.isFavorite == asset.isFavorite,
                       current.isHidden == asset.isHidden else {
                     throw UnifiedLibraryError.selectionChanged
+                }
+                // Photos also moves the modification date for background metadata work (analysis,
+                // syncing). For an unedited item that leaves the pixels as reviewed, so a newer date
+                // alone is accepted. An edited item, an edit added since review, or a date that went
+                // backwards still counts as a change.
+                if current.modificationDate != asset.modificationDate {
+                    guard !asset.hasAdjustments,
+                          let reviewed = asset.modificationDate, let now = current.modificationDate, now > reviewed else {
+                        throw UnifiedLibraryError.selectionChanged
+                    }
+                    let resources = PHAssetResource.assetResources(for: current)
+                    let hasAdjustments = resources.contains {
+                        $0.type == .adjustmentData || $0.type == .adjustmentBasePhoto || $0.type == .adjustmentBaseVideo
+                    }
+                    guard !hasAdjustments else { throw UnifiedLibraryError.selectionChanged }
                 }
             }
         }
@@ -229,7 +243,7 @@ public actor UnifiedLibraryAdapter: SourceAdapter {
             }
             do {
                 let batch = try await adapter.enumerateAssets(batchSize: 100, control: control) { partial in
-                    await self.publishPartial(partial, source: adapter.source, authorization: auth, receive: onSourceBatch)
+                    await self.publishPartial(partial, source: adapter.source, authorization: auth, sessionToken: sessionToken, receive: onSourceBatch)
                 }
                 items.append(contentsOf: batch)
                 batches[adapter.source.id] = Self.uniqueReferences(batch)
@@ -249,7 +263,10 @@ public actor UnifiedLibraryAdapter: SourceAdapter {
         return Self.uniqueReferences(items)
     }
     private func publishPartial(_ items: [UniversalMediaAsset], source: LibrarySource, authorization: SourceAuthorization,
+                                sessionToken: UUID,
                                 receive: (@Sendable ([UniversalMediaAsset], [LibrarySourceCoverage], LibrarySourceCatalogue) async -> Void)?) async {
+        // A batch from an enumeration that a newer one replaced must not land in the new catalogue.
+        guard activeSessionToken == sessionToken else { return }
         partialItems[source.id] = items
         // Each partial sends the whole catalogue so far. Publishing too often makes large
         // libraries expensive for the receiver's main actor; cap snapshots at one per second.
@@ -261,6 +278,7 @@ public actor UnifiedLibraryAdapter: SourceAdapter {
         coverage.removeAll { $0.id == source.id }
         coverage.append(.init(source: source, authorization: authorization, itemCount: items.count, enumerationComplete: false))
         let all = adapters.flatMap { catalogue.batches[$0.source.id] ?? [] }
+        guard activeSessionToken == sessionToken else { return }
         await receive(Self.uniqueReferences(all), coverage, catalogue)
     }
     /// An album or overlapping folder is another view of the same item. Separate
@@ -270,7 +288,7 @@ public actor UnifiedLibraryAdapter: SourceAdapter {
         return items.filter { item in
             let key: MediaAssetReference
             switch item.reference {
-            case .file(let url): key = .file(url.standardizedFileURL.resolvingSymlinksInPath())
+            case .file(let url): key = .file(ResolvedPathCache.shared.resolve(url))
             case .photoLibrary: key = item.reference
             }
             return seen.insert(key).inserted
@@ -351,7 +369,9 @@ public struct LibraryReviewGroup: Identifiable, Sendable {
 extension UniversalMediaAsset {
     public var formattedDuration: String {
         guard let d = duration, d.isFinite, d >= 0 else { return "0:00" }
-        let value = Int(min(d.rounded(), Double(Int.max)))
+        // Double(Int.max) rounds up to 2^63, which Int(_:) cannot hold; clamp well below it.
+        let rounded = d.rounded()
+        let value = rounded < 9.0e18 ? Int(rounded) : Int(9.0e18)
         if value >= 3600 {
             return String(format: "%d:%02d:%02d", value / 3600, (value % 3600) / 60, value % 60)
         }
@@ -547,5 +567,35 @@ public extension UniversalMediaAsset {
         formatter.locale = locale
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         return formatter.string(from: date)
+    }
+}
+
+/// Resolving symlinks costs a file-system walk for every path component. Catalogue
+/// snapshots dedupe the same paths many times during one enumeration, so the
+/// resolved form is remembered. The cache is bounded and starts over when full.
+final class ResolvedPathCache: @unchecked Sendable {
+    static let shared = ResolvedPathCache()
+    private let lock = NSLock()
+    private var resolved: [String: URL] = [:]
+    private let limit: Int
+
+    init(limit: Int = 250_000) { self.limit = limit }
+
+    func resolve(_ url: URL) -> URL {
+        let standardized = url.standardizedFileURL
+        let key = standardized.path
+        lock.lock()
+        if let hit = resolved[key] { lock.unlock(); return hit }
+        lock.unlock()
+        let result = standardized.resolvingSymlinksInPath()
+        lock.lock()
+        if resolved.count >= limit { resolved.removeAll(keepingCapacity: true) }
+        resolved[key] = result
+        lock.unlock()
+        return result
+    }
+
+    func removeAll() {
+        lock.lock(); resolved.removeAll(); lock.unlock()
     }
 }

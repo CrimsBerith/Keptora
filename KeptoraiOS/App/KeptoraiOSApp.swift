@@ -21,6 +21,9 @@ struct KeptoraiOSApp: App {
                 .environmentObject(purchase)
                 .environment(\.locale, activeLocale)
                 .task {
+                    // As a unit-test host the app stays idle: tests build their own stores, and loading the
+                    // real library here would compete with timing-sensitive tests.
+                    guard !MobileKeptoraStore.isRunningUnitTests else { return }
                     async let purchaseRefresh: Void = purchase.refresh(silentOnFailure: true)
                     await store.restoreSavedSource()
                     await store.handleAppLaunchAuthorization()
@@ -33,6 +36,7 @@ struct KeptoraiOSApp: App {
                     } else if phase == .background {
                         // .inactive also fires for Control Center, banners and permission alerts.
                         store.suspendScanForBackground()
+                        store.flushPendingLibrarySelection()
                     }
                 }
         }

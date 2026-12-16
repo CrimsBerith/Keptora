@@ -6,6 +6,15 @@ struct MobileHistoryView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var entryToRestore: MobileKeptoraStore.CleanupHistoryEntry?
     @ScaledMetric(relativeTo: .title3) private var iconBoxSize: CGFloat = 48
+    /// `photos-redirect://` is not a documented scheme; hide the shortcut once it fails to open.
+    @State private var photosShortcutUnavailable = false
+
+    /// A Photos removal that failed, or never confirmed it finished (planned or interrupted), is not
+    /// shown as a completed move to Recently Deleted.
+    private func isIncomplete(_ entry: MobileKeptoraStore.CleanupHistoryEntry) -> Bool {
+        guard entry.kind == .photosRecentlyDeleted, let state = entry.operationState else { return false }
+        return state == .failed || state == .planned || state == .interrupted
+    }
 
     var body: some View {
         ZStack {
@@ -60,7 +69,8 @@ struct MobileHistoryView: View {
                                                 )
                                                 .opacity(0.16)
                                             )
-                                        Image(systemName: entry.kind == .photosRecentlyDeleted ? "photo.badge.checkmark" : "shippingbox.fill")
+                                        Image(systemName: isIncomplete(entry) ? "exclamationmark.triangle.fill"
+                                              : entry.kind == .photosRecentlyDeleted ? "photo.badge.checkmark" : "shippingbox.fill")
                                             .font(.system(.title3, design: .rounded).weight(.semibold))
                                             .foregroundStyle(historyTint(entry))
                                             .accessibilityHidden(true)
@@ -73,7 +83,11 @@ struct MobileHistoryView: View {
                                   }
 
                                     VStack(alignment: .leading, spacing: 3) {
-                                        if entry.kind == .photosRecentlyDeleted {
+                                        if isIncomplete(entry) {
+                                            Text("Removal Not Completed")
+                                                .font(.system(.headline, design: .rounded).weight(.semibold))
+                                                .accessibilityIdentifier("ios.history.title.\(entry.id.uuidString)")
+                                        } else if entry.kind == .photosRecentlyDeleted {
                                             Text("Photos Recently Deleted")
                                                 .font(.system(.headline, design: .rounded).weight(.semibold))
                                                 .accessibilityIdentifier("ios.history.title.\(entry.id.uuidString)")
@@ -123,15 +137,22 @@ struct MobileHistoryView: View {
                                             .font(.system(.footnote, design: .rounded))
                                             .foregroundStyle(MobileKeptoraDesign.secondaryInk)
 
-                                        Button {
-                                            if let url = URL(string: "photos-redirect://") {
-                                                UIApplication.shared.open(url)
+                                        if !photosShortcutUnavailable {
+                                            Button {
+                                                guard let url = URL(string: "photos-redirect://") else {
+                                                    photosShortcutUnavailable = true
+                                                    return
+                                                }
+                                                Task {
+                                                    let opened = await UIApplication.shared.open(url, options: [:])
+                                                    if !opened { photosShortcutUnavailable = true }
+                                                }
+                                            } label: {
+                                                Label("Open Apple Photos", systemImage: "arrow.up.forward.app")
+                                                    .font(.system(.caption, design: .rounded).weight(.semibold))
                                             }
-                                        } label: {
-                                            Label("Open Apple Photos", systemImage: "arrow.up.forward.app")
-                                                .font(.system(.caption, design: .rounded).weight(.semibold))
+                                            .buttonStyle(MobileActionButtonStyle())
                                         }
-                                        .buttonStyle(MobileActionButtonStyle())
                                     }
                                 } else if entry.restoredAt != nil {
                                     HStack(spacing: 6) {
@@ -187,6 +208,7 @@ struct MobileHistoryView: View {
     }
 
     private func historyTint(_ entry: MobileKeptoraStore.CleanupHistoryEntry) -> Color {
-        entry.kind == .photosRecentlyDeleted ? MobileKeptoraDesign.coral : MobileKeptoraDesign.amber
+        if isIncomplete(entry) { return MobileKeptoraDesign.warning }
+        return entry.kind == .photosRecentlyDeleted ? MobileKeptoraDesign.coral : MobileKeptoraDesign.amber
     }
 }

@@ -2,22 +2,16 @@
 
 ## Required identifiers
 
-The package contains placeholders:
+The identifiers are configured in `project.yml` and mirrored in `Keptora.xcodeproj/project.pbxproj`:
 
-- App bundle: `com.yourcompany.keptora`
-- Lifetime product: `com.yourcompany.keptora.pro.lifetime`
-- Development team: empty
+- App bundle: `com.alfagolab.keptora` (tests use `.tests` / `.uitests` / `.ios.tests` / `.ios.uitests`)
+- Lifetime product: `com.keptora.app.pro.lifetime`
+- Development team: set in `project.yml`
 
-Replace them with:
-
-```bash
-./Scripts/configure_release_identifiers.sh \
-  <APP_BUNDLE_ID> \
-  <DEVELOPMENT_TEAM_ID> \
-  <LIFETIME_PRODUCT_ID>
-```
-
-The script updates the Xcode project, test bundle ID, StoreKit configuration, and StoreKit 2 source constant together.
+To change the product ID, update it together in `Keptora/Resources/Keptora.storekit` and the
+`APP_LIFETIME_PRODUCT_ID` key of both `Info.plist` files (and the fallback in
+`Packages/KeptoraCore/Sources/KeptoraCore/AppStoreConfiguration.swift`), then run `python3 Scripts/validate_universal_release.py`,
+which fails when they disagree.
 
 ## App Store Connect product
 
@@ -26,7 +20,7 @@ Create a **Non-Consumable** product with the exact configured product ID.
 Recommended working configuration:
 
 - Reference name: Keptora Pro Lifetime
-- US price target: USD 24.99
+- US price target: USD 19.99 (see `AppStore/app_store_metadata.json`)
 - Family Sharing: disabled for 1.0.0; do not enable in App Store Connect.
 - English and Turkish display metadata
 - Review screenshot showing the upgrade surface

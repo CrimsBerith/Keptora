@@ -56,9 +56,9 @@
     "marketing": "https://alfagolab.com/keptora"
   },
   "review_contact": {
-    "first_name": "Kagan Kartal",
-    "last_name": "Babahan",
+    "first_name": "REVIEW_CONTACT_FIRST_NAME",
+    "last_name": "REVIEW_CONTACT_LAST_NAME",
     "email": "support@alfagolab.com",
-    "phone": "+905308282598"
+    "phone": "+00 000 000 00 00"
   }
 }

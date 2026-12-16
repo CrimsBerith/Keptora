@@ -39,7 +39,9 @@ enum MobileModalRoute: String, Identifiable {
 
 @MainActor
 final class MobileBackgroundTaskHandle {
-    private var identifier: UIBackgroundTaskIdentifier = .invalid
+    private var identifier: UIBackgroundTaskIdentifier = .invalid { didSet { deinitTaskID = identifier.rawValue } }
+    /// Read by the nonisolated `deinit`, which must not touch main-actor state; written only on the main actor.
+    nonisolated(unsafe) private var deinitTaskID = UIBackgroundTaskIdentifier.invalid.rawValue
     private let name: String
 
     init(name: String, expiration: (@MainActor () -> Void)? = nil) {
@@ -48,6 +50,7 @@ final class MobileBackgroundTaskHandle {
             expiration?()
             self?.end()
         }
+        deinitTaskID = identifier.rawValue
     }
 
     func end() {
@@ -58,7 +61,7 @@ final class MobileBackgroundTaskHandle {
     }
 
     deinit {
-        let taskID = identifier.rawValue
+        let taskID = deinitTaskID
         if taskID != UIBackgroundTaskIdentifier.invalid.rawValue {
             Task { @MainActor in
                 UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: taskID))
@@ -145,6 +148,7 @@ final class MobileKeptoraStore: ObservableObject {
     private func invalidateScope() {
         cachedScopedAssets = nil
         cachedScopedAssetIDs = nil
+        cachedScopedHiddenAssetIDs = nil
         cachedAlbums = nil
         cachedLibrarySelection = nil
         invalidateDerivedResults()
@@ -153,6 +157,7 @@ final class MobileKeptoraStore: ObservableObject {
     /// Results derived from analysis, decisions and scope. Screens read them on every redraw
     /// (several times a second during a scan), so each is built once per change instead.
     private var cachedScopedAssetIDs: Set<String>?
+    private var cachedScopedHiddenAssetIDs: Set<String>?
     private var cachedSuggestionSummary: MobileSuggestionSummary?
     private var cachedSuggestionCollections: MobileSuggestionCollections?
     private var cachedLibrarySelection: [UniversalMediaAsset]?
@@ -243,7 +248,7 @@ final class MobileKeptoraStore: ObservableObject {
     @Published var libraryCollectionSortBySize = false { didSet { bumpGalleryRevision() } }
     @Published var libraryCollectionKind: String? { didSet { bumpGalleryRevision() } }
     @Published var cleanupStatus: String?
-    private var catalogueTask: Task<Void, Never>?
+    private var catalogueTask: Task<Void, Never>? { didSet { deinitCatalogueTask = catalogueTask } }
     private var isRestoringSavedSources = false
     private var catalogueGeneration = UUID()
     private var scanGeneration = UUID()
@@ -317,7 +322,7 @@ final class MobileKeptoraStore: ObservableObject {
     @Published private(set) var scanSourceSelection = LibrarySourceSelection(excludedIDs: Set(UserDefaults.standard.stringArray(forKey: AppStorageKeys.iOSExcludedScanSources) ?? []))
     private var sourceCatalogue = LibrarySourceCatalogue()
     private var folderAdapters: [String: FolderSourceAdapter] = [:]
-    private var folderScopes: [String: URL] = [:]
+    private var folderScopes: [String: URL] = [:] { didSet { deinitFolderScopes = Array(folderScopes.values) } }
     private var folderBookmarks: [String: Data] = [:]
     #if DEBUG
     private var debugSourceAdapters: [String: any SourceAdapter] = [:]
@@ -338,6 +343,15 @@ final class MobileKeptoraStore: ObservableObject {
         if let cached = cachedScopedAssetIDs { return cached }
         let value = Set(scopedAssets.map(\.id))
         cachedScopedAssetIDs = value
+        return value
+    }
+    /// Items of `scopedAssets` the person hid in Photos. Lists leave them out unless Show Hidden is on,
+    /// so counts that describe those lists leave them out too.
+    var scopedHiddenAssetIDs: Set<String> {
+        if let cached = cachedScopedHiddenAssetIDs { return cached }
+        var value = Set<String>()
+        for asset in scopedAssets where asset.isHidden { value.insert(asset.id) }
+        cachedScopedHiddenAssetIDs = value
         return value
     }
     /// Scan results for the selected sources: what the status card and Suggestions show.
@@ -442,7 +456,7 @@ final class MobileKeptoraStore: ObservableObject {
     func sourceLabel(_ asset: UniversalMediaAsset) -> String {
         asset.sourceLabel(in: connectedSources)
     }
-    private var scanTask: Task<Void, Never>?
+    private var scanTask: Task<Void, Never>? { didSet { deinitScanTask = scanTask } }
     #if DEBUG
     private var syntheticScanUITestTask: Task<Void, Never>?
     #endif
@@ -519,10 +533,16 @@ final class MobileKeptoraStore: ObservableObject {
         #endif
     }
 
+    /// Copies of the state `deinit` needs. A nonisolated `deinit` must not read main-actor properties,
+    /// so these mirror them; every write happens on the main actor while the store is alive.
+    nonisolated(unsafe) private var deinitCatalogueTask: Task<Void, Never>?
+    nonisolated(unsafe) private var deinitScanTask: Task<Void, Never>?
+    nonisolated(unsafe) private var deinitFolderScopes: [URL] = []
+
     deinit {
-        catalogueTask?.cancel()
-        scanTask?.cancel()
-        for url in folderScopes.values { url.stopAccessingSecurityScopedResource() }
+        deinitCatalogueTask?.cancel()
+        deinitScanTask?.cancel()
+        for url in deinitFolderScopes { url.stopAccessingSecurityScopedResource() }
     }
 
     var dashboard: DashboardSnapshot {
@@ -604,6 +624,7 @@ final class MobileKeptoraStore: ObservableObject {
               !LaunchArguments.isUITestFixtureEnabled(LaunchArguments.videoReviewUITesting),
               !LaunchArguments.isUITestFixtureEnabled(LaunchArguments.thousandsStressUITesting),
               !LaunchArguments.isUITestFixtureEnabled(LaunchArguments.syntheticScanUITesting) else { return }
+        let previous = authorization
         let latest = await photosAdapter.authorizationStatus()
         authorization = latest
         if latest != .authorized && latest != .limited {
@@ -615,10 +636,15 @@ final class MobileKeptoraStore: ObservableObject {
             }
             return
         }
+        let wasConnected = photosConnected
         photosConnected = true
         source = .photos
         shouldConnectPhotosWhenAuthorized = false
-        if !isCleaningUp && !scanState.isScanning && !isAnalyzing { await loadCatalogue() }
+        // Coming back from Control Center, a banner or another app changes nothing by itself; library edits
+        // made meanwhile arrive through the change observer. Reload only when access changed or a change waits.
+        let needsReload = !wasConnected || latest != previous || photoReloadPending || photoObserver == nil
+            || catalogueError != nil || assets.isEmpty
+        if needsReload && !isCleaningUp && !scanState.isScanning && !isAnalyzing { await loadCatalogue() }
     }
 
     func openPhotosSettings() {
@@ -665,12 +691,21 @@ final class MobileKeptoraStore: ObservableObject {
     }
 
     func connectFolder(_ url: URL) {
-        guard !isCleaningUp, !scanState.isScanning, !isAnalyzing else { return }
+        attachFolder(url, reportsErrors: true)
+    }
+
+    /// Connects a folder and returns whether it is connected. A restore at launch reports failures as an
+    /// unavailable folder in Sources instead of an alert on every launch.
+    @discardableResult
+    private func attachFolder(_ url: URL, reportsErrors: Bool) -> Bool {
+        guard !isCleaningUp, !scanState.isScanning, !isAnalyzing else { return false }
         let adapter = FolderSourceAdapter(rootURL: url, cleanupAvailable: true)
-        guard folderAdapters[adapter.source.id] == nil else { return }
+        guard folderAdapters[adapter.source.id] == nil else { return true }
         guard url.startAccessingSecurityScopedResource() else {
-            errorMessage = L10n.tr("Keptora could not access this folder."); return
+            if reportsErrors { errorMessage = L10n.tr("Keptora could not access this folder.") }
+            return false
         }
+        unavailableFolders.removeAll { $0.id == adapter.source.id }
         do {
             let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
             folderScopes[adapter.source.id] = url
@@ -681,7 +716,28 @@ final class MobileKeptoraStore: ObservableObject {
             if !photosConnected { source = .folder(url) }
             resetResults(clearCheckpoint: false)
             if !isRestoringSavedSources { Task { await loadCatalogue() } }
-        } catch { url.stopAccessingSecurityScopedResource(); errorMessage = error.localizedDescription }
+            return true
+        } catch {
+            url.stopAccessingSecurityScopedResource()
+            if reportsErrors { errorMessage = error.localizedDescription }
+            return false
+        }
+    }
+
+    /// A folder saved from an earlier session that could not be opened this time (moved, renamed,
+    /// on a drive that is not attached, or its permission expired). It stays listed in Sources so it
+    /// can be removed, and is tried again on the next launch.
+    struct UnavailableFolder: Identifiable, Equatable {
+        let id: String
+        let name: String
+    }
+    @Published private(set) var unavailableFolders: [UnavailableFolder] = []
+
+    func removeUnavailableFolder(_ id: String) {
+        unavailableFolders.removeAll { $0.id == id }
+        folderBookmarks.removeValue(forKey: id)
+        UserDefaults.standard.set(folderBookmarks, forKey: "Keptora.UnifiedFolderBookmarks.iOS")
+        if unavailableFolders.isEmpty { connectionErrors.removeAll() }
     }
 
     func disconnectFolder(_ id: String) {
@@ -704,7 +760,9 @@ final class MobileKeptoraStore: ObservableObject {
     @Published var unresolvedSelectionIDs: Set<String> = []
     @Published var decisions = (UserDefaults.standard.data(forKey: "Keptora.ReviewDecisions.iOS").flatMap { try? JSONDecoder().decode(LibraryReviewDecisions.self, from: $0) }) ?? LibraryReviewDecisions() { didSet { invalidateDerivedResults(); bumpGalleryRevision() } }
     @Published private(set) var canUndoLibrarySelection = false
-    private var selectionUndo: (ids: Set<String>, decisions: LibraryReviewDecisions)?
+    /// Recent selection and decision states, newest last. Undo steps back through them one at a time.
+    private var selectionUndoStack: [(ids: Set<String>, decisions: LibraryReviewDecisions)] = []
+    private let selectionUndoLimit = 20
     private let selectionArchive = LibrarySelectionArchive(name: "selection-ios-v3")
     private let selectionIDsRepository: LibraryRepository<[String]>? = FileManager.default
         .urls(for: .applicationSupportDirectory, in: .userDomainMask)
@@ -839,7 +897,28 @@ final class MobileKeptoraStore: ObservableObject {
 
     private let compactUserDefaultsSelectionLimit = 2_500
 
+    private var pendingSelectionSave: Task<Void, Never>?
+    /// Taps change the selection many times a second, and a cleanup reconciles it several times in a row.
+    /// Each save sorts every ID and writes two files, so saves are folded into one after a short pause.
     func saveLibrarySelection() {
+        guard manualSelectionIsLoaded, source != .none else { return }
+        guard !Self.isRunningUnitTests else { flushLibrarySelection(); return }
+        pendingSelectionSave?.cancel()
+        pendingSelectionSave = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+            self?.flushLibrarySelection()
+        }
+    }
+
+    /// Writes a selection change that is still waiting for its pause. Called when the app moves to the background.
+    func flushPendingLibrarySelection() {
+        guard pendingSelectionSave != nil else { return }
+        flushLibrarySelection()
+    }
+
+    private func flushLibrarySelection() {
+        pendingSelectionSave?.cancel()
+        pendingSelectionSave = nil
         guard manualSelectionIsLoaded, source != .none else { return }
         let sortedIDs = Array(selectedLibraryIDs).sorted()
         if sortedIDs.count <= compactUserDefaultsSelectionLimit {
@@ -878,7 +957,18 @@ final class MobileKeptoraStore: ObservableObject {
     @discardableResult
     func bulkSelectLibraryItems(_ items: [UniversalMediaAsset], isUnlocked: Bool) -> Bool {
         guard isReviewGroupCollection else { selectLibraryItems(items); return true }
-        return selectAllSuggestions(isUnlocked: isUnlocked, visibleIDs: Set(items.map(\.id)))
+        let visibleIDs = Set(items.map(\.id))
+        guard libraryCollectionKind == "Rapid Bursts" else {
+            return selectAllSuggestions(isUnlocked: isUnlocked, visibleIDs: visibleIDs)
+        }
+        // Burst shots are suggested only inside their own collection, not in Select All Suggestions.
+        guard !isCleaningUp else { return false }
+        let candidates = decisions.burstSuggestions(reviewGroups)
+            .filter { visibleIDs.contains($0.id) && !selectedLibraryIDs.contains($0.id) }
+        guard !candidates.isEmpty else { return true }
+        guard authorizeReview(assetIDs: candidates.map(\.id), isUnlocked: isUnlocked) else { return false }
+        selectLibraryItems(candidates)
+        return true
     }
     func replaceLibrarySelection(_ ids: Set<String>) {
         let permitted = ids.subtracting(decisions.protectedIDs)
@@ -894,15 +984,19 @@ final class MobileKeptoraStore: ObservableObject {
         applyLibraryDecisions(updated, selection: selectedLibraryIDs.union([asset.id]))
     }
     private func rememberLibrarySelection() {
-        selectionUndo = (selectedLibraryIDs, decisions); canUndoLibrarySelection = true
+        selectionUndoStack.append((selectedLibraryIDs, decisions))
+        if selectionUndoStack.count > selectionUndoLimit {
+            selectionUndoStack.removeFirst(selectionUndoStack.count - selectionUndoLimit)
+        }
+        canUndoLibrarySelection = true
     }
     func undoLibrarySelection() {
-        guard !isCleaningUp, let previous = selectionUndo else { return }
+        guard !isCleaningUp, let previous = selectionUndoStack.popLast() else { return }
         // Do not resurrect items removed by cleanup or a successful catalogue refresh.
         let available = Set((assets + pendingSelection).map(\.id)).union(unresolvedSelectionIDs)
         selectedLibraryIDs = previous.ids.intersection(available)
         decisions = previous.decisions
-        selectionUndo = nil; canUndoLibrarySelection = false
+        canUndoLibrarySelection = !selectionUndoStack.isEmpty
         persistDecisions(); saveLibrarySelection()
     }
 
@@ -963,6 +1057,9 @@ final class MobileKeptoraStore: ObservableObject {
             return
         }
         let initialAssets = assets
+        // Listen before enumerating, so a change made while the catalogue loads is not missed;
+        // it waits as a pending reload until this load finishes.
+        registerPhotoObserverIfNeeded()
         catalogueTask = Task { [weak self] in
             guard let self else { return }
             defer { if catalogueGeneration == generation { isLoadingCatalogue = false } }
@@ -994,7 +1091,7 @@ final class MobileKeptoraStore: ObservableObject {
                         }
                         guard let fingerprint = fingerprints[item.id] else { return item }
                         return item.with(byteCount: fingerprint.byteCount)
-                    }.sorted { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
+                    }.sorted(by: MobileKeptoraStore.galleryOrder)
                     return (sortedAssets, contentChanged, unchangedIDs)
                 }.value
                 guard !Task.isCancelled, requestedSource == source, catalogueGeneration == generation else { return }
@@ -1003,13 +1100,19 @@ final class MobileKeptoraStore: ObservableObject {
                 if unchangedIDs.count != catalogue.count || contentChanged { keepResults(for: unchangedIDs) }
                 if contentChanged { sessionProgress = .init(); scanState = .idle }
                 if case .folder = requestedSource, !selectedLibraryIDs.isEmpty {
-                    for item in catalogue {
-                        if case .file(let url) = item.reference {
-                            let legacyID = "file:" + StableDigest.fnv1a64(item.sourceID + "|" + url.standardizedFileURL.path)
-                            if selectedLibraryIDs.remove(legacyID) != nil { selectedLibraryIDs.insert(item.id) }
-                            let pathID = "file:" + StableDigest.fnv1a64(url.standardizedFileURL.resolvingSymlinksInPath().path)
-                            if selectedLibraryIDs.remove(pathID) != nil { selectedLibraryIDs.insert(item.id) }
+                    // Older versions identified files differently. Only such IDs are missing from the catalogue,
+                    // so the per-file digests run only when one is there, and the selection is published once.
+                    var ids = selectedLibraryIDs
+                    if !ids.isSubset(of: Set(catalogue.map(\.id))) {
+                        for item in catalogue {
+                            if case .file(let url) = item.reference {
+                                let legacyID = "file:" + StableDigest.fnv1a64(item.sourceID + "|" + url.standardizedFileURL.path)
+                                if ids.remove(legacyID) != nil { ids.insert(item.id) }
+                                let pathID = "file:" + StableDigest.fnv1a64(url.standardizedFileURL.resolvingSymlinksInPath().path)
+                                if ids.remove(pathID) != nil { ids.insert(item.id) }
+                            }
                         }
+                        if ids != selectedLibraryIDs { selectedLibraryIDs = ids }
                     }
                 }
                 manualSelectionIsLoaded = true
@@ -1017,7 +1120,18 @@ final class MobileKeptoraStore: ObservableObject {
                 var recoveryIssues: [FolderRecoveryIssue] = []
                 for connected in connectedFolders {
                     guard let root = folderScopes[connected.id] else { continue }
-                    let recovery = try await folderCleanup.recoveryCatalogue(root: root)
+                    // One unreadable recovery folder must not fail the whole library load.
+                    let recovery: FolderRecoveryCatalogue
+                    do {
+                        recovery = try await folderCleanup.recoveryCatalogue(root: root)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        guard !Task.isCancelled, catalogueGeneration == generation else { return }
+                        let directory = root.appendingPathComponent(".Keptora Quarantine", isDirectory: true)
+                        recoveryIssues.append(FolderRecoveryIssue(manifestURL: directory, message: error.localizedDescription))
+                        continue
+                    }
                     guard !Task.isCancelled, catalogueGeneration == generation else { return }
                     recoveryIssues.append(contentsOf: recovery.issues)
                     for record in recovery.records {
@@ -1032,11 +1146,6 @@ final class MobileKeptoraStore: ObservableObject {
                     persistHistory()
                 }
                 recoveryCatalogueIssues = recoveryIssues
-                if photosConnected && photoObserver == nil {
-                    photoObserver = MobilePhotoChangeObserver { [weak self] in
-                        Task { @MainActor in self?.photoLibraryDidChange() }
-                    }
-                }
             } catch is CancellationError {
                 // A newer catalogue load replaced this one; it reports its own result.
             }
@@ -1047,6 +1156,18 @@ final class MobileKeptoraStore: ObservableObject {
         startPendingFirstScanIfReady()
         resumePendingPhotoReload()
     }
+
+    /// Newest first by the date the gallery shows: the capture date, else the file or library date.
+    /// Month sections, the date filter and Oldest First all read this same date.
+    nonisolated static func galleryOrder(_ lhs: UniversalMediaAsset, _ rhs: UniversalMediaAsset) -> Bool {
+        let left = lhs.context?.captureDate ?? lhs.creationDate ?? .distantPast
+        let right = rhs.context?.captureDate ?? rhs.creationDate ?? .distantPast
+        return left == right ? lhs.id > rhs.id : left > right
+    }
+
+    /// True in the unit-test host. Selection is then saved at once, so a test's saved defaults are
+    /// never overwritten by a delayed save after the test has restored them.
+    nonisolated static let isRunningUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     /// Drops analysis for items that changed or left the catalogue and rebases the rest
     /// onto the reloaded items, keeping each group's keeper and strength.
@@ -1087,12 +1208,20 @@ final class MobileKeptoraStore: ObservableObject {
     // so changes are coalesced and wait until a scan, cleanup or load has finished.
     private var photoReloadPending = false
     private var photoReloadTask: Task<Void, Never>?
+    private func registerPhotoObserverIfNeeded() {
+        guard photosConnected, photoObserver == nil else { return }
+        photoObserver = MobilePhotoChangeObserver { [weak self] in
+            Task { @MainActor in self?.photoLibraryDidChange() }
+        }
+    }
     func photoLibraryDidChange() {
         Task { await photosAdapter.invalidateAlbumMembershipCache() }
         photoReloadPending = true
         guard photoReloadTask == nil else { return }
         photoReloadTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            // Each reload enumerates the whole library; iCloud sync posts changes for many seconds,
+            // so a longer quiet period folds them into fewer reloads.
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard let self else { return }
             photoReloadTask = nil
             guard photoReloadPending, !isLoadingCatalogue, !isCleaningUp, !scanState.isScanning, !isAnalyzing else { return }
@@ -1201,12 +1330,16 @@ final class MobileKeptoraStore: ObservableObject {
         if saved.isEmpty, let legacy = UserDefaults.standard.data(forKey: bookmarkKey) { saved["legacy"] = legacy }
         folderBookmarks = saved
         connectionErrors.removeAll()
+        unavailableFolders.removeAll()
         isRestoringSavedSources = true
-        for (previousID, bookmark) in saved {
+        for (previousID, bookmark) in saved.sorted(by: { $0.key < $1.key }) {
             do {
                 var stale = false
                 let url = try URL(resolvingBookmarkData: bookmark, options: [.withoutImplicitStartAccessing], relativeTo: nil, bookmarkDataIsStale: &stale)
-                connectFolder(url)
+                guard attachFolder(url, reportsErrors: false) else {
+                    markFolderUnavailable(previousID, name: url.lastPathComponent)
+                    continue
+                }
                 let newID = "folder:" + LibraryFileIdentity.key(for: url)
                 if previousID != newID {
                     if scanSourceSelection.excludedIDs.contains(previousID) { scanSourceSelection.setSelected(false, id: newID) }
@@ -1215,12 +1348,21 @@ final class MobileKeptoraStore: ObservableObject {
                 if stale, let fresh = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
                     folderBookmarks[newID] = fresh
                 }
-            } catch { connectionErrors.append(L10n.tr("Reconnect an unavailable folder in Sources.")) }
+            } catch {
+                let name = URL.resourceValues(forKeys: [.nameKey], fromBookmarkData: bookmark)?.name
+                markFolderUnavailable(previousID, name: name ?? L10n.tr("Access unavailable"))
+            }
         }
         isRestoringSavedSources = false
         UserDefaults.standard.set(folderBookmarks, forKey: "Keptora.UnifiedFolderBookmarks.iOS")
         UserDefaults.standard.set(Array(scanSourceSelection.excludedIDs).sorted(), forKey: AppStorageKeys.iOSExcludedScanSources)
         if !connectedFolders.isEmpty { Task { await loadCatalogue() } }
+    }
+
+    private func markFolderUnavailable(_ id: String, name: String) {
+        guard !unavailableFolders.contains(where: { $0.id == id }) else { return }
+        unavailableFolders.append(UnavailableFolder(id: id, name: name))
+        connectionErrors = [L10n.tr("Reconnect an unavailable folder in Sources.")]
     }
 
     func startScan(allowNetwork: Bool = false) {
@@ -1292,7 +1434,7 @@ final class MobileKeptoraStore: ObservableObject {
         let current = items + assets
         let sortedAssets = await Task.detached(priority: .userInitiated) {
             updatedCatalogue.assets(in: sources, selectedIDs: selectedIDs, current: current)
-                .sorted { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
+                .sorted(by: MobileKeptoraStore.galleryOrder)
         }.value
         guard catalogueGeneration == generation, !Task.isCancelled else { return }
         let previous = assets + pendingSelection
@@ -1313,7 +1455,7 @@ final class MobileKeptoraStore: ObservableObject {
             // Same order as a catalogue load, so the gallery does not reshuffle when a scan starts.
             let updatedAssets = await Task.detached(priority: .userInitiated) {
                 updatedCatalogue.assets(in: sources, selectedIDs: selectedIDs, current: current)
-                    .sorted { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
+                    .sorted(by: MobileKeptoraStore.galleryOrder)
             }.value
             guard scanGeneration == generation, !Task.isCancelled else { return }
             let previous = assets + pendingSelection
@@ -1462,26 +1604,38 @@ final class MobileKeptoraStore: ObservableObject {
         return selectAssets(candidates, isUnlocked: isUnlocked)
     }
 
+    /// Bulk selection outside the gallery. Protected items and every chosen keeper stay out, as in
+    /// the gallery's suggestions, and the change can be undone.
     @discardableResult
     func selectAssets(_ candidates: [UniversalMediaAsset], isUnlocked: Bool) -> Bool {
-        guard authorizeReview(assetIDs: candidates.map(\.id), isUnlocked: isUnlocked) else { return false }
-        selectedLibraryIDs.formUnion(candidates.map(\.id))
-        saveLibrarySelection()
+        guard !isCleaningUp else { return false }
+        let keepers = Set(reviewGroups.map { decisions.keeper(in: $0) })
+        let permitted = candidates.filter {
+            !keepers.contains($0.id) && !decisions.protectedIDs.contains($0.id) && !selectedLibraryIDs.contains($0.id)
+        }
+        guard !permitted.isEmpty else { return true }
+        guard authorizeReview(assetIDs: permitted.map(\.id), isUnlocked: isUnlocked) else { return false }
+        replaceLibrarySelection(selectedLibraryIDs.union(permitted.map(\.id)))
         return true
     }
 
     @discardableResult
     func toggleSelection(_ asset: UniversalMediaAsset, in group: UniversalExactGroup, isUnlocked: Bool) -> Bool {
-        guard asset.id != group.keeperID, !asset.isProtectedFromGlobalSelection else {
+        let keeper = reviewGroups.first { $0.id == group.id }.map { decisions.keeper(in: $0) } ?? group.keeperID
+        guard asset.id != keeper, !asset.isProtectedFromGlobalSelection else {
             errorMessage = L10n.tr("Use Library to select this item manually. Suggested cleanup keeps it out of bulk selection.")
             return true
         }
-        if selectedAssetIDs.contains(asset.id) {
-            selectedAssetIDs.remove(asset.id)
+        if selectedLibraryIDs.contains(asset.id) {
+            replaceLibrarySelection(selectedLibraryIDs.subtracting([asset.id]))
+            return true
+        }
+        guard !decisions.protectedIDs.contains(asset.id) else {
+            errorMessage = L10n.tr("Unprotect these photos before selecting them for removal.")
             return true
         }
         guard authorizeReview(assetIDs: [asset.id], isUnlocked: isUnlocked) else { return false }
-        selectedAssetIDs.insert(asset.id)
+        replaceLibrarySelection(selectedLibraryIDs.union([asset.id]))
         return true
     }
 
@@ -1719,6 +1873,8 @@ final class MobileKeptoraStore: ObservableObject {
     }
 
     private func resetResults(clearCheckpoint shouldClearCheckpoint: Bool = true) {
+        // A selection change still waiting for its save belongs to the state being reset.
+        flushPendingLibrarySelection()
         catalogueTask?.cancel(); catalogueGeneration = UUID(); isLoadingCatalogue = false
         scanGeneration = UUID()
         photoObserver = nil; photoReloadPending = false
@@ -1781,7 +1937,7 @@ final class MobileKeptoraStore: ObservableObject {
         selectedLibraryIDs = []
         pendingSelection = []
         unresolvedSelectionIDs = []
-        selectionUndo = nil
+        selectionUndoStack = []
         canUndoLibrarySelection = false
         let root = URL(fileURLWithPath: "/tmp/Keptora-Video-UI-Test", isDirectory: true)
         let exactKeeper = UniversalMediaAsset(
@@ -1846,7 +2002,7 @@ final class MobileKeptoraStore: ObservableObject {
         selectedLibraryIDs = []
         pendingSelection = []
         unresolvedSelectionIDs = []
-        selectionUndo = nil
+        selectionUndoStack = []
         canUndoLibrarySelection = false
         decisions = LibraryReviewDecisions()
         seedVideoReviewForUITesting()

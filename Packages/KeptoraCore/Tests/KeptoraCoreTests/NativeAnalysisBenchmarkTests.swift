@@ -21,8 +21,11 @@ final class NativeAnalysisBenchmarkTests: XCTestCase {
             let data = try jpeg(seed: group)
             for copy in 0..<10 { try data.write(to: root.appendingPathComponent("g\(group)-\(copy).jpg")) }
         }
-        await MediaFingerprintDiskCache.shared.clear()
-        let cold = try await run(root: root), warm = try await run(root: root)
+        // A cache of its own: the benchmark must neither read nor wipe the person's real cache.
+        let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let cache = MediaFingerprintDiskCache(customCacheURL: cacheURL)
+        let cold = try await run(root: root, cache: cache), warm = try await run(root: root, cache: cache)
         XCTAssertEqual(cold.items, count); XCTAssertEqual(warm.items, count)
         XCTAssertEqual(cold.exactGroups, count / 10); XCTAssertEqual(warm.exactGroups, count / 10)
         XCTAssertEqual(cold.exact?.hashedOriginals, count)
@@ -39,9 +42,9 @@ final class NativeAnalysisBenchmarkTests: XCTestCase {
         }
         print(String(decoding: data, as: UTF8.self))
     }
-    private func run(root: URL) async throws -> BenchmarkPass {
+    private func run(root: URL, cache: MediaFingerprintDiskCache) async throws -> BenchmarkPass {
         let recorder = BenchmarkRecorder()
-        let coordinator = LibraryAnalysisCoordinator { await recorder.record($0) }
+        let coordinator = LibraryAnalysisCoordinator(fingerprintCache: cache) { await recorder.record($0) }
         try await coordinator.run(adapter: UnifiedLibraryAdapter(adapters: [FolderSourceAdapter(rootURL: root, cleanupAvailable: false)]), allowNetwork: false)
         return await recorder.result()
     }

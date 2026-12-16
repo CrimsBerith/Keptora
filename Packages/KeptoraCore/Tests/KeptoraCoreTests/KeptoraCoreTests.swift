@@ -94,6 +94,41 @@ final class KeptoraCoreTests: XCTestCase {
         XCTAssertEqual(LibraryFileIdentity.key(for: a), LibraryFileIdentity.key(for: b))
         XCTAssertEqual(try Data(contentsOf: a), Data("one physical image, two entries".utf8))
     }
+    func testRestoreSkipsAnItemAlreadyBackAndEditedAtItsOriginalPath() async throws {
+        let (root, record) = try await recoveryFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // An earlier restore put the first item back before stopping; the person then edited it.
+        let first = record.operations[0]
+        try FileManager.default.moveItem(at: first.quarantineURL, to: first.originalURL)
+        try Data("edited after an earlier restore".utf8).write(to: first.originalURL)
+        let restored = try await FolderQuarantineExecutor().restore(record)
+        XCTAssertNotNil(restored.restoredAt)
+        XCTAssertEqual(try Data(contentsOf: first.originalURL), Data("edited after an earlier restore".utf8))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: record.operations[1].originalURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: record.operations[1].quarantineURL.path))
+    }
+    func testRecoveryCatalogueKeepsNeverMovedPlansPlanned() async throws {
+        let (root, record) = try await recoveryFixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // A plan whose move never happened: the original is where it was, nothing is in recovery.
+        let untouched = root.appendingPathComponent("untouched.jpg")
+        try Data("never moved".utf8).write(to: untouched)
+        let folder = root.appendingPathComponent(".Keptora Quarantine/\(record.id.uuidString)")
+        var withPlan = record
+        withPlan.operations.append(.init(originalURL: untouched, quarantineURL: folder.appendingPathComponent("untouched.jpg"),
+                                         expectedDigest: "never-verified"))
+        try JSONEncoder().encode(withPlan).write(to: folder.appendingPathComponent("recovery.json"), options: .atomic)
+
+        let catalogue = try await FolderQuarantineExecutor().recoveryCatalogue(root: root)
+        let listed = try XCTUnwrap(catalogue.records.first)
+        XCTAssertEqual(listed.operations.map(\.state), [.moved, .planned])
+        XCTAssertNil(listed.restoredAt)
+
+        let restored = try await FolderQuarantineExecutor().restore(listed)
+        XCTAssertEqual(restored.operations.map(\.state), [.restored, .planned])
+        XCTAssertNotNil(restored.restoredAt); XCTAssertEqual(restored.unresolvedCount, 0)
+        XCTAssertEqual(try Data(contentsOf: untouched), Data("never moved".utf8))
+    }
     func testExactGroupNeverSelectsKeeperOrProtectedAssets() {
         let keeper = asset(id: "keeper")
         let favorite = asset(id: "favorite", favorite: true)
@@ -363,7 +398,7 @@ final class KeptoraCoreTests: XCTestCase {
             entries: [.init(sourceAsset: first, fingerprintedAsset: fingerprinted, fingerprint: fingerprint)]
         )
         let adapter = CountingSourceAdapter(assets: [first, second, unique])
-        let result = try await UniversalExactScanner().scan(
+        let result = try await UniversalExactScanner(fingerprintCache: .isolatedForTesting()).scan(
             adapter: adapter,
             allowNetwork: false,
             resuming: checkpoint,
@@ -383,7 +418,7 @@ final class KeptoraCoreTests: XCTestCase {
         let singleton2 = UniversalMediaAsset(id: "single-2", sourceID: "test", reference: .photoLibrary(localIdentifier: "single-2"), displayName: "s2.jpg", mediaKind: .image, byteCount: 3000)
 
         let adapter = CountingSourceAdapter(assets: [dupA, dupB, singleton1, singleton2])
-        let result = try await UniversalExactScanner().scan(
+        let result = try await UniversalExactScanner(fingerprintCache: .isolatedForTesting()).scan(
             adapter: adapter,
             allowNetwork: false,
             progress: { _, _, _ in }
@@ -435,7 +470,7 @@ final class KeptoraCoreTests: XCTestCase {
             pixelWidth: 4032,
             pixelHeight: 3024,
             creationDate: baseTime,
-            context: MediaContext(captureDate: baseTime, captureTimeIsReliable: true)
+            context: MediaContext(captureDate: baseTime, captureTimeIsReliable: true, burstID: "camera-burst")
         )
         let photo2 = UniversalMediaAsset(
             id: "burst-2",
@@ -448,7 +483,7 @@ final class KeptoraCoreTests: XCTestCase {
             pixelHeight: 3024,
             creationDate: baseTime.addingTimeInterval(0.8),
             isFavorite: true, // Favorite bonus makes it keeper
-            context: MediaContext(captureDate: baseTime.addingTimeInterval(0.8), captureTimeIsReliable: true)
+            context: MediaContext(captureDate: baseTime.addingTimeInterval(0.8), captureTimeIsReliable: true, burstID: "camera-burst")
         )
         let photo3 = UniversalMediaAsset(
             id: "burst-3",
@@ -460,7 +495,7 @@ final class KeptoraCoreTests: XCTestCase {
             pixelWidth: 4032,
             pixelHeight: 3024,
             creationDate: baseTime.addingTimeInterval(1.6),
-            context: MediaContext(captureDate: baseTime.addingTimeInterval(1.6), captureTimeIsReliable: true)
+            context: MediaContext(captureDate: baseTime.addingTimeInterval(1.6), captureTimeIsReliable: true, burstID: "camera-burst")
         )
         let distantPhoto = UniversalMediaAsset(
             id: "distant-1",
@@ -475,6 +510,7 @@ final class KeptoraCoreTests: XCTestCase {
             context: MediaContext(captureDate: baseTime.addingTimeInterval(300.0), captureTimeIsReliable: true)
         )
         
+        // The camera's burst ID ties the three shots together; capture time alone would not.
         let bursts = BurstSequenceAnalyzer.analyzeBursts(assets: [photo1, photo2, photo3, distantPhoto])
         XCTAssertEqual(bursts.count, 1)
         
@@ -672,7 +708,7 @@ private actor CountingSourceAdapter: SourceAdapter {
 extension KeptoraCoreTests {
     func testCoordinatorCompletesAccessibleStagesAndReportsUnsupportedPreviews() async throws {
         let recorder = AnalysisUpdatesRecorder()
-        let coordinator = LibraryAnalysisCoordinator { await recorder.record($0) }
+        let coordinator = LibraryAnalysisCoordinator(fingerprintCache: .isolatedForTesting()) { await recorder.record($0) }
         let video = UniversalMediaAsset(id: "video", sourceID: "test", reference: .photoLibrary(localIdentifier: "video"), displayName: "video.mov", mediaKind: .video)
         let adapter = UnifiedLibraryAdapter(adapters: [CountingSourceAdapter(assets: [asset(id: "image"), video])])
         try await coordinator.run(adapter: adapter, allowNetwork: false)

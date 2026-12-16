@@ -1,19 +1,46 @@
 #!/usr/bin/env python3
 """
-Keptora 120-Point Comprehensive Audit Invariant Verifier.
-Verifies security invariants, privacy manifests, export compliance, and repo hygiene.
+Keptora audit invariant verifier.
+
+Checks a fixed set of security, privacy-manifest, export-compliance and regression
+invariants carried over from the earlier audit (the file name is historical; it does
+not run 120 checks). Every file a check depends on must exist: a missing file fails.
 """
 from pathlib import Path
+import json
 import plistlib
+import re
 import subprocess
 import sys
+
+
+def line_number(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def enclosing_function(text: str, offset: int):
+    """Name of the innermost `func` whose brace-matched body contains offset (approximate:
+    braces inside string literals are counted too)."""
+    best = None
+    for match in re.finditer(r"\bfunc\s+(\w+)[^{;]*\{", text):
+        start = match.end()
+        if start > offset:
+            break
+        depth, end = 1, start
+        while depth and end < len(text):
+            depth += (text[end] == "{") - (text[end] == "}")
+            end += 1
+        if start <= offset < end:
+            best = match.group(1)
+    return best
 
 def main() -> int:
     repo = Path(__file__).resolve().parent.parent
     errors: list[str] = []
 
     # 1. Verify PrivacyInfo.xcprivacy contains both C617.1 and DDA9.1
-    for rel in ("Keptora/Resources/PrivacyInfo.xcprivacy", "KeptoraiOS/Resources/PrivacyInfo.xcprivacy", "Packages/KeptoraCore/Sources/KeptoraCore/Resources/PrivacyInfo.xcprivacy"):
+    # The Mac and iPhone apps both ship Keptora/Resources/PrivacyInfo.xcprivacy (see project.yml).
+    for rel in ("Keptora/Resources/PrivacyInfo.xcprivacy", "Packages/KeptoraCore/Sources/KeptoraCore/Resources/PrivacyInfo.xcprivacy"):
         p = repo / rel
         if p.exists():
             data = plistlib.loads(p.read_bytes())
@@ -25,6 +52,13 @@ def main() -> int:
                 errors.append(f"{rel}: Missing C617.1 in NSPrivacyAccessedAPICategoryFileTimestamp")
         else:
             errors.append(f"{rel}: File not found")
+
+    project_file = repo / "Keptora.xcodeproj/project.pbxproj"
+    if project_file.exists():
+        if project_file.read_text(encoding="utf-8").count("PrivacyInfo.xcprivacy in Resources */,") != 2:
+            errors.append("Keptora/Resources/PrivacyInfo.xcprivacy must be in both the Mac and iPhone resource phases")
+    else:
+        errors.append("Keptora.xcodeproj/project.pbxproj: File not found")
 
     # 2. Verify Export Compliance in Info.plist
     for rel in ("Keptora/Resources/Info.plist", "KeptoraiOS/Resources/Info.plist"):
@@ -72,6 +106,8 @@ def main() -> int:
         res = subprocess.run([sys.executable, str(loc_script)], capture_output=True, text=True)
         if res.returncode != 0:
             errors.append(f"validate_mac_localization.py failed:\n{res.stderr or res.stdout}")
+    else:
+        errors.append("Scripts/validate_mac_localization.py: File not found")
 
     # 7. Verify Universal release validation
     rel_script = repo / "Scripts/validate_universal_release.py"
@@ -79,6 +115,8 @@ def main() -> int:
         res = subprocess.run([sys.executable, str(rel_script)], capture_output=True, text=True)
         if res.returncode != 0:
             errors.append(f"validate_universal_release.py failed:\n{res.stderr or res.stdout}")
+    else:
+        errors.append("Scripts/validate_universal_release.py: File not found")
 
     # 8. Verify Media Extensions (BUG-89)
     supp_ext = repo / "Packages/KeptoraCore/Sources/KeptoraCore/SupportedMediaExtensions.swift"
@@ -86,6 +124,8 @@ def main() -> int:
         text = supp_ext.read_text(encoding="utf-8")
         if '"jxl"' not in text or '"avif"' not in text:
             errors.append("SupportedMediaExtensions missing jxl or avif (BUG-89)")
+    else:
+        errors.append(f"{supp_ext.relative_to(repo)}: File not found")
 
     # 9. Verify Version Fallbacks (BUG-88)
     bundle_ver = repo / "Packages/KeptoraCore/Sources/KeptoraCore/Bundle+Version.swift"
@@ -93,6 +133,8 @@ def main() -> int:
         text = bundle_ver.read_text(encoding="utf-8")
         if "safeShortVersion" not in text or "displayVersionString" not in text:
             errors.append("Bundle+Version missing safeShortVersion or displayVersionString (BUG-88)")
+    else:
+        errors.append(f"{bundle_ver.relative_to(repo)}: File not found")
 
     # 10. Verify StableDigest multi-field hashing (BUG-90)
     digest_file = repo / "Packages/KeptoraCore/Sources/KeptoraCore/StableDigest.swift"
@@ -100,6 +142,8 @@ def main() -> int:
         text = digest_file.read_text(encoding="utf-8")
         if "fnv1a64Fields" not in text:
             errors.append("StableDigest missing fnv1a64Fields (BUG-90)")
+    else:
+        errors.append(f"{digest_file.relative_to(repo)}: File not found")
 
     # 11. Verify LaunchArguments UI testing support (BUG-91)
     launch_file = repo / "Packages/KeptoraCore/Sources/KeptoraCore/LaunchArguments.swift"
@@ -107,6 +151,8 @@ def main() -> int:
         text = launch_file.read_text(encoding="utf-8")
         if "isUITestingEnabled" not in text:
             errors.append("LaunchArguments missing isUITestingEnabled (BUG-91)")
+    else:
+        errors.append(f"{launch_file.relative_to(repo)}: File not found")
 
     # 12. Verify SidebarRoute Codable & AssetDescriptor (BUG-95)
     sidebar_file = repo / "Keptora/App/SidebarRoute.swift"
@@ -114,11 +160,15 @@ def main() -> int:
         text = sidebar_file.read_text(encoding="utf-8")
         if "Codable" not in text:
             errors.append("SidebarRoute missing Codable (BUG-95)")
+    else:
+        errors.append(f"{sidebar_file.relative_to(repo)}: File not found")
     desc_file = repo / "Keptora/Core/Models/AssetDescriptor.swift"
     if desc_file.exists():
         text = desc_file.read_text(encoding="utf-8")
         if "UniversalMediaAsset" not in text:
             errors.append("AssetDescriptor missing UniversalMediaAsset bridge (BUG-95)")
+    else:
+        errors.append(f"{desc_file.relative_to(repo)}: File not found")
 
     # 13. Verify StreamingSHA256 autoreleasepool (BUG-82)
     exact_file = repo / "Packages/KeptoraCore/Sources/KeptoraCore/ExactGrouping.swift"
@@ -126,6 +176,8 @@ def main() -> int:
         text = exact_file.read_text(encoding="utf-8")
         if "autoreleasepool" not in text:
             errors.append("StreamingSHA256 missing autoreleasepool buffer drain (BUG-82)")
+    else:
+        errors.append(f"{exact_file.relative_to(repo)}: File not found")
 
     # 14. Verify FolderWatchdogService debounce & streaming SHA (BUG-31)
     watchdog_file = repo / "Packages/KeptoraCore/Sources/KeptoraCore/FolderWatchdogService.swift"
@@ -133,6 +185,8 @@ def main() -> int:
         text = watchdog_file.read_text(encoding="utf-8")
         if "debounceTask" not in text or "StreamingSHA256" not in text:
             errors.append("FolderWatchdogService missing debounce or StreamingSHA256 (BUG-31)")
+    else:
+        errors.append(f"{watchdog_file.relative_to(repo)}: File not found")
 
     # 15. Verify Linux portableSources (BUG-30)
     pkg_file = repo / "Packages/KeptoraCore/Package.swift"
@@ -140,6 +194,8 @@ def main() -> int:
         text = pkg_file.read_text(encoding="utf-8")
         if "AlertText.swift" not in text or "ExactGrouping.swift" not in text:
             errors.append("Package.swift missing portable modules in Linux configuration (BUG-30)")
+    else:
+        errors.append(f"{pkg_file.relative_to(repo)}: File not found")
 
     # 16. Verify UniversalSimilarityGroup keeper resolution (BUG-19)
     lib_file = repo / "Packages/KeptoraCore/Sources/KeptoraCore/LibraryModels.swift"
@@ -147,6 +203,8 @@ def main() -> int:
         text = lib_file.read_text(encoding="utf-8")
         if "resolvedKeeperID" not in text:
             errors.append("UniversalSimilarityGroup missing resolvedKeeperID preserving sharpness (BUG-19)")
+    else:
+        errors.append(f"{lib_file.relative_to(repo)}: File not found")
 
     # 17. Verify no private/forbidden verifyAvailableCapacity API usage
     for folder in ("Keptora", "KeptoraiOS", "Packages/KeptoraCore/Sources"):
@@ -154,22 +212,41 @@ def main() -> int:
             if "verifyAvailableCapacity" in swift_file.read_text(encoding="utf-8", errors="ignore"):
                 errors.append(f"{swift_file.relative_to(repo)}: Forbidden verifyAvailableCapacity call found")
 
-    # 18. Verify Photos permission is only requested explicitly via connectPhotos() (no cold-launch auto-prompt)
+    # 18. Verify Photos permission is only requested explicitly (no cold-launch auto-prompt):
+    # the adapter has one PHPhotoLibrary.requestAuthorization call; in the apps, only
+    # connectPhotos() (and a helper only it calls) asks for permission, and connectPhotos()
+    # is only called from a Button action, never from init, .task or .onAppear.
     photo_adapter = repo / "Packages/KeptoraCore/Sources/KeptoraCore/PhotoLibrarySourceAdapter.swift"
     if photo_adapter.exists():
         pa_text = photo_adapter.read_text(encoding="utf-8")
         if pa_text.count("PHPhotoLibrary.requestAuthorization") != 1:
             errors.append("PhotoLibrarySourceAdapter.swift should contain exactly one explicit PHPhotoLibrary.requestAuthorization call")
+    else:
+        errors.append(f"{photo_adapter.relative_to(repo)}: File not found")
     for rel in ("KeptoraiOS/App/MobileKeptoraStore.swift", "Keptora/Features/Home/MacArchiveModel.swift"):
-        p = repo / rel
-        if p.exists():
-            text = p.read_text(encoding="utf-8")
-            # Ensure connectPhotos exists and cold-launch init/bootstrap does not invoke connectPhotos directly
-            if "func connectPhotos(" not in text:
-                errors.append(f"{rel}: Missing explicit connectPhotos() trigger")
+        if not (repo / rel).exists():
+            errors.append(f"{rel}: File not found")
+        elif "func connectPhotos(" not in (repo / rel).read_text(encoding="utf-8"):
+            errors.append(f"{rel}: Missing explicit connectPhotos() trigger")
+    permission_entry_points = {"connectPhotos", "requestPhotosAccess"}
+    for folder in ("Keptora", "KeptoraiOS"):
+        for swift_file in sorted((repo / folder).rglob("*.swift")):
+            text = swift_file.read_text(encoding="utf-8", errors="ignore")
+            rel = swift_file.relative_to(repo)
+            for match in re.finditer(r"(?<!func )\brequestAuthorization\(", text):
+                if enclosing_function(text, match.start()) not in permission_entry_points:
+                    errors.append(f"{rel}:{line_number(text, match.start())}: Photos permission requested outside connectPhotos()")
+            for match in re.finditer(r"(?<!func )\brequestPhotosAccess\(", text):
+                if enclosing_function(text, match.start()) != "connectPhotos":
+                    errors.append(f"{rel}:{line_number(text, match.start())}: requestPhotosAccess() called outside connectPhotos()")
+            lines = text.splitlines()
+            for match in re.finditer(r"(?<!func )\bconnectPhotos\(", text):
+                number = line_number(text, match.start())
+                context = "\n".join(lines[max(0, number - 4):number])
+                if "Button" not in context:
+                    errors.append(f"{rel}:{number}: connectPhotos() must only run from an explicit Button action")
 
     # 19. Verify zero user-facing iPad copy (iOS target is iPhone-only)
-    import json
     for rel in ("AppStore/app_store_metadata.json", "AppStore/APP_REVIEW_NOTES.md", "AppStore/SUPPORT_PAGE.md"):
         p = repo / rel
         if p.exists() and "iPad" in p.read_text(encoding="utf-8"):
@@ -198,7 +275,7 @@ def main() -> int:
             print(f"[AUDIT FAIL] {err}", file=sys.stderr)
         return 1
 
-    print("[AUDIT PASS] All Keptora security, privacy, and architectural invariants verified.")
+    print("[AUDIT PASS] Keptora security, privacy, export-compliance and regression invariants verified.")
     return 0
 
 if __name__ == "__main__":

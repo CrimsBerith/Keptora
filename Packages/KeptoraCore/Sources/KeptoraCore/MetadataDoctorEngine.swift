@@ -20,10 +20,12 @@ public enum MetadataDoctorEngine: Sendable {
         let siblingMovies = (try? fileManager.contentsOfDirectory(at: parentDir, includingPropertiesForKeys: nil))?.filter {
             $0.pathExtension.lowercased() == "mov" && $0.deletingPathExtension().lastPathComponent.lowercased() == baseStem
         } ?? []
+        // The still image goes first: when its format cannot be copied without re-encoding it
+        // throws before anything is written, and the companion movie must then stay as it was.
+        try stripLocationData(from: imageURL, destinationURL: imageURL)
         if let movieURL = siblingMovies.first {
             try await stripQuickTimeLocation(at: movieURL)
         }
-        try stripLocationData(from: imageURL, destinationURL: imageURL)
     }
 
     private static func stripQuickTimeLocation(at movieURL: URL) async throws {
@@ -304,7 +306,8 @@ public enum MetadataDoctorError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .wouldReencode:
-            return String(localized: "Keptora can't remove the location from this file without lowering its quality. The file was not changed.")
+            // L10n follows the in-app language choice, as the rest of the app's text does.
+            return L10n.tr("Keptora can't remove the location from this file without lowering its quality. The file was not changed.")
         }
     }
 }

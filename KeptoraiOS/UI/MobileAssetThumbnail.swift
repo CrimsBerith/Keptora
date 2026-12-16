@@ -327,10 +327,14 @@ struct MobileFullAssetViewer: View {
     let asset: UniversalMediaAsset
     let sourceLabel: String
     var isSelected: Bool
+    /// Protected items cannot be selected. The store's error alert sits under this full-screen cover,
+    /// so the viewer explains the refusal itself instead of calling `onToggleSelection`.
+    var isProtected: Bool = false
     var onToggleSelection: () -> Void
     var onDismiss: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showsProtectedNotice = false
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
     @State private var offset: CGSize = .zero
@@ -351,13 +355,14 @@ struct MobileFullAssetViewer: View {
                         allowNetwork: true,
                         showsRetryButton: true
                     )
-                    .offset(offset)
+                    // Scale first, then move: a pan then follows the finger at any zoom level.
                     .scaleEffect(scale)
+                    .offset(offset)
                     .gesture(
-                        MagnificationGesture()
+                        MagnifyGesture()
                             .onChanged { value in
-                                let delta = value / lastScale
-                                lastScale = value
+                                let delta = value.magnification / lastScale
+                                lastScale = value.magnification
                                 scale = min(max(scale * delta, 1.0), 4.0)
                             }
                             .onEnded { _ in
@@ -389,10 +394,15 @@ struct MobileFullAssetViewer: View {
                                 } else {
                                     if value.translation.width < -90 {
                                         // Swipe Left -> Select for Deletion
-                                        if !isSelected {
-                                            onToggleSelection()
+                                        if isProtected && !isSelected {
+                                            showsProtectedNotice = true
+                                            UINotificationFeedbackGenerator().notificationOccurred(.error)
+                                        } else {
+                                            if !isSelected {
+                                                onToggleSelection()
+                                            }
+                                            UINotificationFeedbackGenerator().notificationOccurred(.warning)
                                         }
-                                        UINotificationFeedbackGenerator().notificationOccurred(.warning)
                                         withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
                                             offset = .zero
                                             lastOffset = .zero
@@ -434,6 +444,13 @@ struct MobileFullAssetViewer: View {
                     Spacer(minLength: 0)
 
                     VStack(spacing: 8) {
+                        if showsProtectedNotice {
+                            Label(L10n.tr("Unprotect these photos before selecting them for removal."), systemImage: "lock.fill")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("viewer.protectedNotice")
+                        }
                         if dynamicTypeSize.isAccessibilitySize {
                             VStack(alignment: .leading, spacing: 10) {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -495,7 +512,12 @@ struct MobileFullAssetViewer: View {
     @ViewBuilder
     private var selectionButton: some View {
         Button {
-            onToggleSelection()
+            if isProtected && !isSelected {
+                showsProtectedNotice = true
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+            } else {
+                onToggleSelection()
+            }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")

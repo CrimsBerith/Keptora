@@ -139,7 +139,7 @@ final class AutonomousTenMediaWorkflowTests: XCTestCase {
             fingerprints: customFingerprints
         )
 
-        let scanner = UniversalExactScanner()
+        let scanner = UniversalExactScanner(fingerprintCache: .isolatedForTesting())
         let result = try await scanner.scan(
             adapter: mock,
             allowNetwork: false,

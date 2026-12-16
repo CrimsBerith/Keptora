@@ -11,7 +11,8 @@ final class MobilePurchaseController: ObservableObject {
     @Published private(set) var isWorking = false
     @Published private(set) var statusMessage: String?
 
-    private var updatesTask: Task<Void, Never>?
+    /// Written once in `init`; read by the nonisolated `deinit`.
+    nonisolated(unsafe) private var updatesTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var refreshRequiresErrorReport = false
 
@@ -25,16 +26,18 @@ final class MobilePurchaseController: ObservableObject {
                 guard let self else { return }
                 switch update {
                 case .verified(let transaction):
+                    var verifiedUnlock = false
                     if transaction.productID == Self.productID {
                         if transaction.revocationDate != nil {
                             self.isUnlocked = false
                         } else {
                             self.isUnlocked = true
                             self.statusMessage = nil
+                            verifiedUnlock = true
                         }
                     }
                     await transaction.finish()
-                    await self.refreshEntitlement()
+                    await self.refreshEntitlement(keepingVerifiedUnlock: verifiedUnlock)
                 case .unverified(_, let error):
                     self.statusMessage = L10n.format("Unverified transaction: %@", error.localizedDescription)
                 }
@@ -92,11 +95,13 @@ final class MobilePurchaseController: ObservableObject {
         do {
             switch try await product.purchase() {
             case .success(.verified(let transaction)):
-                if transaction.productID == Self.productID && transaction.revocationDate == nil {
+                let verifiedUnlock = transaction.productID == Self.productID && transaction.revocationDate == nil
+                if verifiedUnlock {
                     isUnlocked = true
                 }
                 await transaction.finish()
-                await refreshEntitlement()
+                // `currentEntitlements` can lag behind a purchase that was just verified; do not undo it.
+                await refreshEntitlement(keepingVerifiedUnlock: verifiedUnlock)
                 statusMessage = isUnlocked
                     ? L10n.tr("Keptora Pro is unlocked on this Apple Account.")
                     : L10n.tr("The purchase could not be verified.")
@@ -155,8 +160,10 @@ final class MobilePurchaseController: ObservableObject {
         }
     }
 
-    private func refreshEntitlement() async {
-        var unlocked = false
+    /// `keepingVerifiedUnlock` is true right after a verified, unrevoked transaction for the product:
+    /// the entitlement list may not include it yet, and the unlock must not be reverted.
+    private func refreshEntitlement(keepingVerifiedUnlock: Bool = false) async {
+        var unlocked = keepingVerifiedUnlock
         for await result in Transaction.currentEntitlements {
             guard case .verified(let transaction) = result,
                   transaction.productID == Self.productID else { continue }

@@ -31,6 +31,32 @@ public struct LibraryFileRevision: Codable, Hashable, Sendable {
     }
 }
 
+/// Identity, size and content modification time of a regular file. A same-volume
+/// rename keeps all three (it changes only the change time), so equal stamps before
+/// and after a move show the bytes were not rewritten in between.
+struct LibraryFileContentStamp: Hashable, Sendable {
+    let physicalIdentity: String
+    let size: Int64
+    let modified: String
+
+    static func capture(at url: URL) -> Self? {
+        var status = stat()
+        guard url.withUnsafeFileSystemRepresentation({ path in
+            guard let path else { return false }
+            return fstatat(AT_FDCWD, path, &status, AT_SYMLINK_NOFOLLOW) == 0
+        }), (status.st_mode & S_IFMT) == S_IFREG else { return nil }
+        #if canImport(Darwin)
+        let modified = status.st_mtimespec
+        #else
+        let modified = status.st_mtim
+        #endif
+        // Only an inode-backed identity survives a rename; a path-based one cannot vouch for a move.
+        guard (try? FileManager.default.attributesOfItem(atPath: url.path))?[.systemFileNumber] != nil else { return nil }
+        return .init(physicalIdentity: LibraryFileIdentity.key(for: url), size: Int64(status.st_size),
+                     modified: "\(modified.tv_sec):\(modified.tv_nsec)")
+    }
+}
+
 /// Captured once for a scan; changing preferences never changes an in-flight review.
 public struct LibraryConfiguration: Codable, Hashable, Sendable {
     public enum Keeper: String, Codable, Sendable { case preserve, oldest, newest, largest, shortestPath }
@@ -108,8 +134,13 @@ public enum LibraryFileIdentity {
     /// Hard links are separate directory entries, but share a physical revision.
     /// Ordinary files retain the move-stable inode identity used by older sessions.
     public static func assetID(for url: URL) -> String {
-        let physical = key(for: url)
-        guard (LibraryFileRevision.capture(at: url)?.linkCount ?? 1) > 1 else { return "file:" + physical }
+        assetID(for: url, revision: LibraryFileRevision.capture(at: url))
+    }
+    /// The same ID as `assetID(for:)`, reusing a revision already captured for `url`,
+    /// so enumeration reads the file's identity once instead of twice.
+    public static func assetID(for url: URL, revision: LibraryFileRevision?) -> String {
+        let physical = revision?.physicalIdentity ?? key(for: url)
+        guard (revision?.linkCount ?? 1) > 1 else { return "file:" + physical }
         let entry = key(for: url.deletingLastPathComponent()) + ":" + url.lastPathComponent
         return "file:" + physical + ":entry:" + StableDigest.fnv1a64(entry)
     }
@@ -247,7 +278,12 @@ public struct FolderQuarantineRecord: Identifiable, Hashable, Codable, Sendable 
     public var restoredAt: Date?
     public var sourceIdentity: String?
     public var movedCount: Int { operations.filter { $0.state == .moved }.count }
-    public var unresolvedCount: Int { operations.filter { $0.state == nil || $0.state == .planned || $0.state == .interrupted || $0.state == .failed || $0.needsAttention == true }.count }
+    /// A planned item in a restored record was never moved (its plan was rolled back), so it is settled.
+    public var unresolvedCount: Int {
+        operations.filter {
+            $0.state == nil || ($0.state == .planned && restoredAt == nil) || $0.state == .interrupted || $0.state == .failed || $0.needsAttention == true
+        }.count
+    }
     public var recoveryBytes: Int64 { operations.filter { $0.state == .moved }.reduce(0) { $0 + ($1.byteCount ?? 0) } }
 
     public init(id: UUID = UUID(), createdAt: Date = Date(), sourceRoot: URL, operations: [FolderQuarantineOperation], restoredAt: Date? = nil) {

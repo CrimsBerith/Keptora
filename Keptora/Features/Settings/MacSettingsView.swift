@@ -7,6 +7,7 @@ struct MacSettingsView: View {
     @EnvironmentObject private var archive: MacArchiveModel
     @AppStorage(AppStorageKeys.appLanguage) private var selectedLanguage = AppLanguage.system.rawValue
     @State private var copiedDiagnostics = false
+    @State private var copiedDiagnosticsToken = 0
     @State private var isRedeemingOfferCode = false
     @State private var isConfirmingClearCache = false
     @State private var cacheCleared = false
@@ -60,12 +61,14 @@ struct MacSettingsView: View {
                 Button(role: .destructive) { isConfirmingClearCache = true } label: {
                     Label("Clear Cache", systemImage: "trash")
                 }
+                // A running scan reads and writes the fingerprint cache.
+                .disabled(archive.analyzing || archive.loading)
                 .accessibilityIdentifier("mac.settings.clearCache")
                 .confirmationDialog("Clear the thumbnail and scan caches?", isPresented: $isConfirmingClearCache, titleVisibility: .visible) {
                     Button("Clear Cache", role: .destructive) {
                         Task {
                             await MediaFingerprintDiskCache.shared.clear()
-                            MacArchiveThumbnailCache.shared.clear()
+                            MacArchiveThumbnailCache.clearAll()
                             MacPhotosThumbnail.clearPhotoKitCache()
                             cacheCleared = true
                         }
@@ -83,7 +86,16 @@ struct MacSettingsView: View {
                 HStack {
                     Button("Export Diagnostics…") { archive.exportDiagnostics() }
                         .accessibilityIdentifier("mac.settings.exportDiagnostics")
-                    Button("Copy Diagnostics") { archive.copyDiagnostics(); copiedDiagnostics = archive.error == nil }
+                    Button("Copy Diagnostics") {
+                        archive.copyDiagnostics(); copiedDiagnostics = archive.error == nil
+                        copiedDiagnosticsToken &+= 1
+                        let token = copiedDiagnosticsToken
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 2_500_000_000)
+                            // A later copy restarts the confirmation instead of being cut short.
+                            if copiedDiagnosticsToken == token { copiedDiagnostics = false }
+                        }
+                    }
                 }
                 Text(copiedDiagnostics ? "Diagnostics copied." : "Diagnostics contain counts and app state only. Photos, file names and paths are not included.")
                     .font(.footnote).foregroundStyle(KeptoraDesign.secondaryInk)

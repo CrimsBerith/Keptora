@@ -4,7 +4,7 @@ import CoreGraphics
 import CoreMedia
 import Foundation
 
-let outputDir = URL(fileURLWithPath: "/tmp/cullora_mass_media")
+let outputDir = URL(fileURLWithPath: "/tmp/keptora_mass_media")
 try? FileManager.default.removeItem(at: outputDir)
 try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
